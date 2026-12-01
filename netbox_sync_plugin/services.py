@@ -4,7 +4,7 @@ import time
 from contextlib import nullcontext
 
 from django.conf import settings
-from django.core.exceptions import ImproperlyConfigured
+from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import models, transaction
 from django.utils import timezone
 
@@ -254,3 +254,136 @@ class SyncService:
                              occurrences=issue.get("occurrences", 1))
         if state is not None:
             self.cleanup(state.retention_runs)
+
+
+class ConnectionTestService:
+    """Persist public selection; only a worker resolves credentials or connects."""
+
+    def __init__(self, *, job_runner=None, sync_service=None):
+        self.job_runner = job_runner
+        self.sync_service = sync_service or SyncService()
+
+    def _job_runner(self):
+        if self.job_runner is None:
+            from .jobs import SyncTestJob
+            self.job_runner = SyncTestJob
+        return self.job_runner
+
+    @staticmethod
+    def finish(check, status, summary):
+        from .models import SyncConfigurationEvent
+        check.status = status
+        check.summary = sanitize_text(summary)[:500]
+        check.finished_at = timezone.now()
+        total = max(0, (check.finished_at - (check.started_at or check.created_at)).total_seconds())
+        check.durations = {"total_seconds": round(total, 3)}
+        check.save(update_fields=("status", "summary", "finished_at", "durations"))
+        SyncConfigurationEvent.objects.create(
+            revision_id=check.revision_id, actor_id=check.requester_id,
+            kind="test", message=f"Connection test {status}")
+
+    def enqueue(self, target, addresses, requester, confirm):
+        from .configuration import ConfigurationService
+        from .models import SyncConfigurationActivation, SyncConfigurationEvent, SyncConnectionTest
+        from .testing import ConnectionProbe, _selected_address
+
+        if confirm is not True:
+            raise ValidationError("Explicit confirmation is required for a connection test.")
+        if target not in ConnectionProbe.registry:
+            raise ValidationError("This connection check is not supported.")
+        if not isinstance(addresses, (list, tuple)):
+            raise ValidationError("Select exactly one saved endpoint.")
+        addresses = [str(value) for value in addresses]
+        probe = ConnectionProbe.registry[target]
+        if probe.range_name and len(addresses) != 1:
+            raise ValidationError("Select exactly one saved endpoint.")
+
+        with _scheduling_lock(), transaction.atomic():
+            if self.sync_service.has_active_run():
+                raise ValidationError("A synchronization is already active.")
+            if SyncConfigurationActivation.objects.filter(
+                    status__in=("queued", "running")).exists():
+                raise ValidationError("Another worker operation is active.")
+            existing = SyncConnectionTest.objects.select_for_update().filter(
+                target=target, addresses=list(addresses),
+                status__in=("queued", "running")).first()
+            if existing:
+                existing.newly_enqueued = False
+                return existing
+            revision = ConfigurationService().current()
+            if revision is None:
+                raise ValidationError("An active configuration is required.")
+            pinned = {
+                version.credential.name: str(version.uuid)
+                for version in revision.credential_versions.select_related("credential")}
+            check = SyncConnectionTest.objects.create(
+                target=target, addresses=addresses, requester=requester,
+                revision=revision, credential_versions=pinned)
+            from .config_schema import to_environment
+            environment, _ = to_environment(revision.payload, {})
+            if probe.range_name:
+                try:
+                    selected = _selected_address(probe, addresses, environment)
+                except (TypeError, ValueError, KeyError):
+                    raise ValidationError("The selected endpoint is not available.") from None
+                check.addresses = [selected]
+                check.save(update_fields=("addresses",))
+            SyncConfigurationEvent.objects.create(
+                revision=revision, actor=requester, kind="test",
+                message="Connection test queued")
+            check_id = check.pk
+            transaction.on_commit(lambda: self.queue(check_id, requester))
+        check.refresh_from_db()
+        check.newly_enqueued = check.status == "queued"
+        return check
+
+    def queue(self, check_id, requester):
+        """RQ insertion occurs after the public selection transaction commits."""
+        from .models import SyncConnectionTest
+        check = SyncConnectionTest.objects.get(pk=check_id)
+        try:
+            job = self._job_runner().enqueue(
+                instance=check, user=requester, queue_name=QUEUE_NAME,
+                job_timeout=60, connection_test_id=check.pk)
+            check.job = job
+            check.save(update_fields=("job",))
+        except Exception:
+            self.finish(check, "failed", "Connection check could not be queued.")
+
+    def execute(self, check):
+        from .configuration import ConfigurationService
+        from .models import SyncConfigurationEvent
+        from .testing import run_connection_check
+
+        try:
+            lock = self.sync_service.acquire_lock()
+        except RedisLockError:
+            self.finish(check, "failed", "Another worker operation is active.")
+            return
+        lock_error = None
+        try:
+            check.status = "running"
+            check.started_at = timezone.now()
+            check.save(update_fields=("status", "started_at"))
+            SyncConfigurationEvent.objects.create(
+                revision_id=check.revision_id, actor_id=check.requester_id,
+                kind="test", message="Connection test running")
+            try:
+                environment, redact = ConfigurationService(worker=True).selected_for_run(check)
+                outcome = run_connection_check(
+                    check.target, list(check.addresses), environment, timeout=5)
+            except Exception:
+                self.finish(check, "failed", "Connection check could not be completed.")
+                raise
+            status = outcome.status if outcome.status in (
+                "succeeded", "failed", "unsupported") else "failed"
+            self.finish(check, status, sanitize_text(
+                outcome.message, secrets=getattr(redact, "redaction_values", ())))
+        finally:
+            try:
+                lock.release()
+            except RedisLockError:
+                self.finish(check, "failed", "Connection check could not release the worker lock.")
+                lock_error = True
+        if lock_error:
+            raise RedisLockError("Connection test lock release failed")

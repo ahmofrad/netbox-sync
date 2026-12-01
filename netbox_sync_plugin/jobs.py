@@ -6,7 +6,7 @@ from django.utils import timezone
 
 from .constants import QUEUE_NAME
 from .models import SyncRun
-from .services import SyncService
+from .services import ConnectionTestService, SyncService
 
 try:
     from core.choices import JobStatusChoices
@@ -94,6 +94,33 @@ class SyncPipelineJob(JobRunner):
         if not result.succeeded:
             run.finish(result.status, result.summary)
             raise JobFailed()
+
+
+class SyncTestJob(JobRunner):
+    class Meta:
+        name = "NetBox synchronization connection test"
+
+    queue_name = QUEUE_NAME
+    job_timeout = 60
+
+    def __init__(self, job):
+        super().__init__(job)
+        self.service = ConnectionTestService()
+
+    def run(self, connection_test_id=None, **kwargs):
+        from .models import SyncConnectionTest
+        try:
+            check = SyncConnectionTest.objects.select_related("revision", "job").get(
+                pk=connection_test_id)
+        except SyncConnectionTest.DoesNotExist:
+            raise JobFailed() from None
+        try:
+            self.service.execute(check)
+        except Exception:
+            raise JobFailed() from None
+        if check.status != "succeeded":
+            raise JobFailed()
+        return None
 
 
 class SyncActivationJob(JobRunner):

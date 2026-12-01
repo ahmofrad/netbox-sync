@@ -43,8 +43,11 @@ def test_native_urls_require_superuser_and_method(name, users):
     admin_client = Client()
     admin_client.force_login(superuser)
     assert admin_client.get(target).status_code == 200
-    expected_post = 405 if name in ("connection_tests", "configuration_history") else 200
+    expected_post = 405 if name == "configuration_history" else 200
     assert admin_client.post(target, {}).status_code == expected_post
+    if name == "connection_tests":
+        from netbox_sync_plugin.models import SyncConnectionTest
+        assert not SyncConnectionTest.objects.exists()
 
 
 def test_configuration_mutations_do_not_accept_get(users):

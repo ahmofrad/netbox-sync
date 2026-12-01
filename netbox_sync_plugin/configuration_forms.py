@@ -6,7 +6,7 @@ from django.core.exceptions import ValidationError
 
 from .config_schema import (
     FAMILY_SPECS, PUBLIC_SPECS, SECRET_SPECS, SETTING_SPECS,
-    _normalize_valid, normalize,
+    _normalize_valid, normalize, to_environment,
 )
 
 
@@ -105,6 +105,59 @@ class ConfigurationForm(forms.Form):
             elif name not in self._payload:
                 values[name] = None
         return values
+
+
+class ConnectionTestForm(forms.Form):
+    target = forms.ChoiceField(label="Connection", choices=())
+    address = forms.CharField(label="Saved endpoint", required=False, max_length=64)
+
+    def __init__(self, *args, revision=None, **kwargs):
+        from .testing import ConnectionProbe
+
+        self.revision = revision
+        payload = revision.payload if revision is not None else {}
+        target_environment, _ = to_environment(payload, {})
+        super().__init__(*args, **kwargs)
+        self.fields["target"].choices = tuple(
+            (name, name.replace("_", " ").title())
+            for name, probe in ConnectionProbe.registry.items()
+            if (not probe.range_name and target_environment.get(
+                "NETBOX_URL" if name == "netbox" else "AE_URL"))
+            or (probe.range_name and payload.get(probe.range_name)))
+        self.fields["address"].help_text = (
+            "Select one host explicitly saved in this connection's ranges. "
+            "The test will not scan or enable additional hosts.")
+
+    def clean(self):
+        from .testing import ConnectionProbe, UnsupportedCheck, _selected_address
+
+        cleaned = super().clean()
+        target = cleaned.get("target")
+        if target not in ConnectionProbe.registry:
+            self.add_error("target", "Select a supported connection.")
+            return cleaned
+        probe = ConnectionProbe.registry[target]
+        addresses = [cleaned["address"]] if cleaned.get("address") else []
+        if probe.range_name:
+            from .configuration import ConfigurationService
+            from .config_schema import to_environment
+            revision = self.revision or ConfigurationService().current()
+            if revision is None:
+                self.add_error("address", "An active configuration is required.")
+                return cleaned
+            # Public candidate values only: never instantiate a session here.
+            environment, _ = to_environment(revision.payload, {})
+            try:
+                cleaned["selected_addresses"] = [_selected_address(
+                    probe, addresses, environment, require_credentials=False)]
+            except (UnsupportedCheck, TypeError, ValueError, KeyError):
+                self.add_error("address", "Select exactly one host from this connection's saved ranges.")
+        elif addresses:
+            self.add_error("address", "This connection uses its saved API URL, not a device address.")
+        else:
+            cleaned["selected_addresses"] = []
+        cleaned["target"] = target
+        return cleaned
 
 
 class GeneralSettingsForm(ConfigurationForm):

@@ -94,7 +94,7 @@ def candidate_addresses(value, *, limit=5):
     return result
 
 
-def _selected_address(probe, addresses, environ):
+def _selected_address(probe, addresses, environ, *, require_credentials=True):
     if not isinstance(addresses, (list, tuple)) or len(addresses) != 1 or len(addresses) > 5:
         raise UnsupportedCheck
     try:
@@ -119,7 +119,8 @@ def _selected_address(probe, addresses, environ):
             break
     else:
         raise UnsupportedCheck
-    if not environ.get(probe.username_name) or not environ.get(probe.password_name):
+    if (require_credentials
+            and (not environ.get(probe.username_name) or not environ.get(probe.password_name))):
         raise UnsupportedCheck
     return str(address)
 

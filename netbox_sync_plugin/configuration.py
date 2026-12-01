@@ -113,16 +113,20 @@ class ConfigurationService:
         """Resolve one immutable run selection without mutating worker globals."""
         from netbox_sync.report import sanitize_text
 
-        revision_id = getattr(run, "configuration_revision_id", None)
-        selected_revision = getattr(run, "configuration_revision", None)
+        from .models import SyncConnectionTest
+        is_test = isinstance(run, SyncConnectionTest)
+        revision_id = (getattr(run, "revision_id", None) if is_test
+                       else getattr(run, "configuration_revision_id", None))
+        selected_revision = getattr(run, "revision" if is_test else "configuration_revision", None)
         if revision_id is None and selected_revision is None:
             return {}, sanitize_text
         imported_revision = not isinstance(selected_revision, SyncConfigurationRevision)
         try:
             with transaction.atomic():
-                selected = SyncRun.objects.select_for_update().select_related(
-                    "configuration_revision").get(pk=run.pk)
-                revision = selected.configuration_revision
+                relation = "revision" if is_test else "configuration_revision"
+                selected = ((SyncConnectionTest if is_test else SyncRun).objects
+                            .select_for_update().select_related(relation).get(pk=run.pk))
+                revision = getattr(selected, relation)
                 if revision is None or (imported_revision and
                                         revision.uuid != selected_revision.uuid):
                     raise CredentialError
