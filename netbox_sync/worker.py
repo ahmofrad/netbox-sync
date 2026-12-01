@@ -23,24 +23,14 @@ class WorkerResult:
     snapshot: dict = field(default_factory=dict)
 
 
-def _sanitize_payload(value):
+def _sanitize_payload(value, secrets=()):
     """Recursively clean untrusted worker output before durable persistence."""
-    known_secrets = [os.environ.get(name, "") for name in
-                     ("NETBOX_TOKEN", "MCP_NETBOX_TOKEN", "AE_API_KEY")]
-
-    def clean_text(text):
-        clean = sanitize_text(text)
-        for secret in known_secrets:
-            if secret and len(secret) >= 8 and secret not in {"dummy-token", "unit-test-token"}:
-                clean = clean.replace(secret, "[redacted]")
-        return clean
-
     if isinstance(value, dict):
-        return {key: _sanitize_payload(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_sanitize_payload(item) for item in value]
+        return {key: _sanitize_payload(item, secrets) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_payload(item, secrets) for item in value]
     if isinstance(value, str):
-        return clean_text(value)
+        return sanitize_text(value, secrets=secrets)
     return value
 
 
@@ -76,8 +66,10 @@ def _terminate(process):
 
 def run_subprocess(*, lock, log_callback=None, heartbeat_callback=None, timeout=86400,
                    include_assetexplorer=True, run_id=None, result_directory=None,
-                   heartbeat_interval=1.0, environment=None):
+                   heartbeat_interval=1.0, environment=None, environment_overrides=None,
+                   redaction_values=(), cancellation_callback=None):
     """The caller supplies an already-held shared lock; release is guaranteed."""
+    redaction_values = tuple(value for value in redaction_values if value)
     output_name = None
     process = None
     ownership_lost = threading.Event()
@@ -95,13 +87,16 @@ def run_subprocess(*, lock, log_callback=None, heartbeat_callback=None, timeout=
         if not include_assetexplorer:
             command.append("--skip-assetexplorer")
         child_environment = os.environ.copy()
-        if environment is not None:
+        if environment_overrides is None:
+            environment_overrides = environment
+        if environment_overrides is not None:
+            environment_overrides = dict(environment_overrides)
             # Managed snapshots replace synchronizer configuration only. Other
             # deployment variables such as queue and Django credentials remain.
-            for name in environment.pop("_NETBOX_SYNC_MANAGED_KEYS", "\0").strip("\0").split("\0"):
+            for name in environment_overrides.pop("_NETBOX_SYNC_MANAGED_KEYS", "\0").strip("\0").split("\0"):
                 if name:
                     child_environment.pop(name, None)
-            child_environment.update(environment)
+            child_environment.update(environment_overrides)
         child_environment["NETBOX_SYNC_WORKER"] = "1"
         if run_id:
             child_environment["NETBOX_SYNC_RUN_ID"] = str(run_id)
@@ -113,7 +108,7 @@ def run_subprocess(*, lock, log_callback=None, heartbeat_callback=None, timeout=
 
         def stream_output():
             for line in process.stdout:
-                clean = sanitize_text(line.rstrip())
+                clean = sanitize_text(line.rstrip(), secrets=redaction_values)
                 if clean and log_callback:
                     log_callback(clean)
 
@@ -123,8 +118,12 @@ def run_subprocess(*, lock, log_callback=None, heartbeat_callback=None, timeout=
             heartbeat_callback()
         deadline = time.monotonic() + timeout
         timed_out = False
+        cancelled = bool(cancellation_callback and process.returncode is None
+                         and cancellation_callback())
+        if cancelled:
+            _terminate(process)
         try:
-            while True:
+            while not cancelled:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     timed_out = True
@@ -136,6 +135,12 @@ def run_subprocess(*, lock, log_callback=None, heartbeat_callback=None, timeout=
                 except subprocess.TimeoutExpired:
                     if heartbeat_callback is not None:
                         heartbeat_callback()
+                    if process.returncode is None and cancellation_callback:
+                        declared = cancellation_callback()
+                        if process.returncode is None and declared:
+                            cancelled = True
+                            _terminate(process)
+                            break
                     try:
                         renewed = lock.renew()
                     except RedisLockError:
@@ -158,8 +163,11 @@ def run_subprocess(*, lock, log_callback=None, heartbeat_callback=None, timeout=
                                 summary="Execution lock ownership was lost; synchronization stopped")
         try:
             with open(output_name, encoding="utf-8") as stream:
-                payload = _sanitize_payload(json.load(stream))
+                payload = _sanitize_payload(json.load(stream), redaction_values)
         except (OSError, ValueError) as exc:
+            if cancelled:
+                return WorkerResult("cancelled", False, returncode=process.returncode,
+                                    summary="Synchronization cancelled")
             summary = ("Synchronization subprocess failed" if process.returncode != 0 else
                        f"Synchronization result unavailable: {type(exc).__name__}")
             return WorkerResult("failed", False, returncode=process.returncode,
@@ -173,9 +181,10 @@ def run_subprocess(*, lock, log_callback=None, heartbeat_callback=None, timeout=
                 summary = f"Synchronization {'partially completed' if partial else 'failed'}: {failures[0].get('message', 'stage failed')}"
             else:
                 summary = "Synchronization completed successfully" if succeeded else "Synchronization failed"
-        return WorkerResult("succeeded" if succeeded else "partial" if partial else "failed",
-                            succeeded, partial, process.returncode,
-                            sanitize_text(summary), payload)
+        return WorkerResult(
+            "cancelled" if cancelled else "succeeded" if succeeded else "partial" if partial else "failed",
+            succeeded and not cancelled, partial, process.returncode,
+            sanitize_text(summary, secrets=redaction_values), payload)
     except KeyboardInterrupt:
         if process is not None:
             _terminate(process)
@@ -194,6 +203,7 @@ def run_subprocess(*, lock, log_callback=None, heartbeat_callback=None, timeout=
         except RedisLockError as exc:
             cleanup_error = WorkerResult(
                 "failed", False, returncode=process.returncode if process else None,
-                summary=sanitize_text(f"Execution lock cleanup failed: {exc}"))
+                summary=sanitize_text(f"Execution lock cleanup failed: {exc}",
+                                      secrets=redaction_values))
     if cleanup_error is not None:
         return cleanup_error

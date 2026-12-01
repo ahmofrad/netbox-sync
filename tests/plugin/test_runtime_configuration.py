@@ -126,12 +126,12 @@ def test_worker_pins_versions_when_replaced(encryption_keys, monkeypatch):
     service.execute(run)
     selected = run.credential_versions
     assert set(selected) == {"NETBOX_TOKEN"}
-    assert "environment" in observed[0]
-    assert observed[0]["environment"]["NETBOX_TOKEN"] == "first-synthetic-token"
+    assert "environment_overrides" in observed[0]
+    assert observed[0]["environment_overrides"]["NETBOX_TOKEN"] == "first-synthetic-token"
     store.replace("NETBOX_TOKEN", "replacement-synthetic-token", None)
     service.execute(run)
     assert run.credential_versions == selected
-    assert observed[1]["environment"] == observed[0]["environment"]
+    assert observed[1]["environment_overrides"] == observed[0]["environment_overrides"]
 
 
 def test_missing_worker_key_fails_without_parent_environment_fallback(
@@ -180,7 +180,7 @@ def test_worker_child_environment_overrides_only_synchronizer_settings(
     environment["NETBOX_TOKEN"] = "selected-child-token"
     result = worker.run_subprocess(
         lock=SimpleNamespace(release=lambda: True), result_directory=tmp_path,
-        environment=environment)
+        environment_overrides=environment)
     assert result.succeeded
     assert captured["NETBOX_TOKEN"] == "selected-child-token"
     assert captured["BMC_RANGES"] == ""

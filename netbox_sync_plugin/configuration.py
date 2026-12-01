@@ -157,11 +157,11 @@ class ConfigurationService:
         secret_values = list(secrets.values())
 
         def redact(text):
-            clean = sanitize_text(text)
-            for secret in secret_values:
-                clean = clean.replace(secret, "[redacted]")
-            return clean
+            return sanitize_text(text, secrets=secret_values)
 
+        # The parent-only callback carries values to the generic output boundary;
+        # the persisted run retains only their immutable version references.
+        redact.redaction_values = tuple(secret_values)
         return environment, redact
 
     def _request_activation(self, revision, actor):

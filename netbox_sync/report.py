@@ -47,7 +47,7 @@ _LEGACY_FAMILY_LABELS = {
 }
 
 
-def sanitize_text(value, limit=500):
+def sanitize_text(value, limit=500, secrets=()):
     """Redact credential-shaped input and bound persisted/logged free text."""
     import re
     import os
@@ -57,10 +57,11 @@ def sanitize_text(value, limit=500):
     text = re.sub(r"(?i)\b(token|password|passwd|secret|api[_-]?key)(\s*[:=]\s*)([^\s,;]+)", r"\1\2[redacted]", text)
     text = re.sub(r"(?i)(https?://)([^\s/@:]+):([^\s/@]+)@", r"\1[redacted]@", text)
     text = re.sub(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+", "bearer [redacted]", text)
-    for name in ("NETBOX_TOKEN", "MCP_NETBOX_TOKEN", "AE_API_KEY"):
-        secret = os.getenv(name)
+    known_secrets = list(secrets) + [os.getenv(name) for name in
+                                    ("NETBOX_TOKEN", "MCP_NETBOX_TOKEN", "AE_API_KEY")]
+    for secret in known_secrets:
         if secret and len(secret) >= 8 and secret not in {"dummy-token", "unit-test-token"}:
-            text = text.replace(secret, "[redacted]")
+            text = text.replace(str(secret), "[redacted]")
     return text[: max(1, int(limit))]
 
 

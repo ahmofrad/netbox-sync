@@ -42,6 +42,140 @@ class FakeProcess:
         self.returncode = -9
 
 
+def test_worker_redacts_secret_output_and_preserves_parent_environment(monkeypatch, tmp_path):
+    secrets = ("first-selected-secret", "second-selected-secret", "third-selected-secret")
+    payload = {
+        "succeeded": False, "partial": True,
+        "summary": f"failure containing {secrets[0]} and password={secrets[1]}",
+        "failures": [{"message": secrets[1]}],
+        "families": {"servers": {"note": secrets[0]}},
+        "issues": [{"source": secrets[2], "message": secrets[1]}],
+        "nested": [[secrets[2]]],
+    }
+    process = FakeProcess(payload=payload, returncode=1)
+    process.lines = [f"output {secrets[0]} token={secrets[1]}\n"]
+    captured = {}
+    logs = []
+
+    def popen(command, **kwargs):
+        captured["command"] = command
+        captured.update(kwargs)
+        with open(command[command.index("--result-file") + 1], "w") as stream:
+            json.dump(payload, stream)
+        return process
+
+    monkeypatch.setattr(worker.subprocess, "Popen", popen)
+    monkeypatch.setenv("NETBOX_TOKEN", "untouched-parent-token")
+    result = worker.run_subprocess(
+        lock=FakeLock(), log_callback=logs.append, result_directory=tmp_path,
+        environment_overrides={"NETBOX_TOKEN": secrets[0], "BMC_RANGES": ""},
+        redaction_values=secrets)
+    output = repr((result, logs))
+    assert all(secret not in output for secret in secrets)
+    assert captured["command"] and all(
+        secret not in " ".join(captured["command"]) for secret in secrets)
+    assert captured["env"]["NETBOX_TOKEN"] == secrets[0]
+    assert os.environ["NETBOX_TOKEN"] == "untouched-parent-token"
+    assert "[redacted]" in result.summary and "[redacted]" in "".join(logs)
+
+
+def test_child_output_redaction_never_exposes_overrides_in_arguments(monkeypatch, tmp_path):
+    secret = "noncredential-selected-override"
+    process = FakeProcess(payload={"succeeded": True, "summary": secret})
+    process.lines = [f"configuration={secret}\n"]
+    captured = {}
+    logs = []
+    monkeypatch.setattr(worker.subprocess, "Popen",
+                        lambda command, **kwargs: captured.update(command=command, **kwargs) or process)
+    result = worker.run_subprocess(lock=FakeLock(), log_callback=logs.append,
+                                   result_directory=tmp_path,
+                                   environment_overrides={"SITE_UNKNOWN": secret})
+    assert secret not in " ".join(captured["command"])
+    assert captured["env"]["SITE_UNKNOWN"] == secret
+    assert secret not in repr((result, logs))
+
+
+def test_explicit_secret_redaction_is_bounded_and_complements_global_patterns():
+    from netbox_sync.report import sanitize_text
+    secret = "abcdefgh-selected"
+    assert sanitize_text(f"prefix={secret} password=hunter2", 100, (secret,)) == (
+        "prefix=[redacted] password=[redacted]")
+
+
+def test_worker_child_env_roundtrip_for_public_schema_values(monkeypatch, tmp_path):
+    from netbox_sync_plugin.config_schema import PUBLIC_SPECS, normalize, to_environment
+
+    selected = normalize({
+        "SITE_KEYWORD_MAP": [["alpha", "Site A:B"]],
+        "POWER_DEFAULT_WATTS_JSON": {"DL380 Gen10": 600},
+        "RUCKUS_HA_MAP": [["192.0.2.40", "192.0.2.41", "192.0.2.42"]],
+        "STORAGE_RANGES": [], "BMC_RANGES": None,
+    })
+    overrides, _ = to_environment(selected, {})
+    process = FakeProcess()
+    captured = {}
+
+    def popen(command, **kwargs):
+        captured.update(kwargs)
+        with open(command[command.index("--result-file") + 1], "w") as stream:
+            json.dump({}, stream)
+        return process
+
+    monkeypatch.setattr(worker.subprocess, "Popen", popen)
+    worker.run_subprocess(lock=FakeLock(), result_directory=tmp_path,
+                          environment_overrides=overrides)
+    assert all(captured["env"][name] == overrides[name] for name in overrides)
+    assert set(overrides) == set(PUBLIC_SPECS)
+
+
+def test_worker_confirmed_cancellation_terminates_owned_process(monkeypatch, tmp_path):
+    process = FakeProcess(returncode=None)
+    callbacks = []
+    monkeypatch.setattr(worker.subprocess, "Popen", lambda *args, **kwargs: process)
+    result = worker.run_subprocess(
+        lock=FakeLock(), heartbeat_interval=0, result_directory=tmp_path,
+        heartbeat_callback=lambda: callbacks.append("heartbeat"),
+        cancellation_callback=lambda: True)
+    assert callbacks == ["heartbeat"]
+    assert result.status == "cancelled" and not result.succeeded
+    assert process.terminated or process.killed
+
+
+def test_worker_cancellation_keeps_valid_sanitized_payload(monkeypatch, tmp_path):
+    secret = "cancelled-payload-secret"
+    process = FakeProcess(returncode=None)
+    payload = {"succeeded": True, "summary": secret, "nested": [[secret]]}
+
+    def popen(command, **kwargs):
+        with open(command[command.index("--result-file") + 1], "w") as stream:
+            json.dump(payload, stream)
+        return process
+
+    monkeypatch.setattr(worker.subprocess, "Popen", popen)
+    result = worker.run_subprocess(lock=FakeLock(), heartbeat_interval=0,
+                                   result_directory=tmp_path,
+                                   cancellation_callback=lambda: True,
+                                   redaction_values=(secret,))
+    assert result.status == "cancelled"
+    assert result.summary == "[redacted]"
+    assert result.snapshot["nested"] == [["[redacted]"]]
+    assert result.succeeded is False
+
+
+def test_worker_success_before_cancellation_observation_remains_success(monkeypatch, tmp_path):
+    process = FakeProcess()
+
+    def popen(command, **kwargs):
+        with open(command[command.index("--result-file") + 1], "w") as stream:
+            json.dump({"succeeded": True}, stream)
+        return process
+
+    monkeypatch.setattr(worker.subprocess, "Popen", popen)
+    result = worker.run_subprocess(lock=FakeLock(), result_directory=tmp_path,
+                                   cancellation_callback=lambda: True)
+    assert result.status == "succeeded"
+
+
 def test_worker_uses_fresh_process_sanitizes_and_cleans(monkeypatch, tmp_path):
     process = FakeProcess()
     captured = {}

@@ -30,6 +30,12 @@ class SyncService:
     def __init__(self, job_runner=None):
         self.job_runner = job_runner
 
+    @staticmethod
+    def CancellationPredicate(run):
+        requested = SyncRun.objects.filter(pk=run.pk, stage="pipeline").values_list(
+            "cancellation_requested_at", flat=True).first()
+        return requested is not None
+
     def _job_runner(self):
         if self.job_runner is None:
             from .jobs import SyncPipelineJob
@@ -192,7 +198,9 @@ class SyncService:
                                      log_callback=self._job_logger(run.job, redact=redact),
                                      heartbeat_callback=self.heartbeat,
                                      timeout=self.worker_timeout,
-                                     environment=environment,
+                                     environment_overrides=environment,
+                                     redaction_values=getattr(redact, "redaction_values", ()),
+                                     cancellation_callback=lambda: self.CancellationPredicate(run),
                                      include_assetexplorer=run.assetexplorer_state != "skipped")
         self.persist_result(run, result)
         return result
