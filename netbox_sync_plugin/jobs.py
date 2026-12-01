@@ -92,3 +92,46 @@ class SyncPipelineJob(JobRunner):
         if not result.succeeded:
             run.finish(result.status, result.summary)
             raise JobFailed()
+
+
+class SyncActivationJob(JobRunner):
+    class Meta:
+        name = "NetBox synchronization configuration activation"
+
+    queue_name = QUEUE_NAME
+    job_timeout = 300
+
+    def __init__(self, job):
+        super().__init__(job)
+        self.service = None
+
+    def run(self, revision_uuid=None, activation_id=None, **kwargs):
+        from .configuration import ActivationError, ConfigurationService
+        from .models import SyncConfigurationActivation, SyncConfigurationRevision
+        from django.utils import timezone
+        try:
+            if activation_id is not None:
+                activation = SyncConfigurationActivation.objects.get(pk=activation_id)
+                revision = activation.revision
+            else:
+                revision = SyncConfigurationRevision.objects.get(uuid=revision_uuid)
+        except (SyncConfigurationActivation.DoesNotExist, SyncConfigurationRevision.DoesNotExist):
+            raise JobFailed()
+        try:
+            service = self.service or ConfigurationService(worker=True)
+            service.activate(revision)
+        except ActivationError:
+            # The activation service has already persisted its fixed failure
+            # outcome and retained the previous current revision.
+            raise JobFailed() from None
+        except Exception:
+            activation = revision.activations.order_by("-pk").first()
+            message = "Activation failed"
+            if activation is not None:
+                activation.status = "failed"
+                activation.response = message
+                activation.finished_at = timezone.now()
+                activation.save(update_fields=("status", "response", "finished_at"))
+            from .configuration import _set_revision_status
+            _set_revision_status(revision, "failed", message)
+            raise JobFailed() from None
