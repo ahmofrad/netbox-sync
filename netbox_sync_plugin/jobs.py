@@ -74,8 +74,10 @@ class SyncPipelineJob(JobRunner):
                             queue_name=QUEUE_NAME, job_timeout=timeout, **kwargs)
 
     def execute_run(self, include_assetexplorer=True):
+        from .configuration import ConfigurationService
         return SyncRun.objects.filter(job=self.job).first() or SyncRun.objects.create(
             trigger="scheduled" if self.job.interval else "manual", job=self.job,
+            configuration_revision=ConfigurationService().current(),
             assetexplorer_state="pending" if include_assetexplorer else "skipped")
 
     def run(self, *args, include_assetexplorer=True, **kwargs):

@@ -155,6 +155,8 @@ def test_manual_enqueue_is_immediate_even_when_recurring_job_exists(monkeypatch)
     created = SimpleNamespace(job=None, save=lambda **kwargs: None)
     monkeypatch.setattr("netbox_sync_plugin.services.SyncRun.objects.create",
                         lambda **kwargs: created)
+    from netbox_sync_plugin.configuration import ConfigurationService
+    monkeypatch.setattr(ConfigurationService, "current", lambda self: None)
     service = SyncService(job_runner=JobRunner)
     monkeypatch.setattr(service, "has_active_run", lambda: None)
     run = service.enqueue(trigger="manual")

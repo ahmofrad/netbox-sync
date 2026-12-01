@@ -1,18 +1,19 @@
-"""Immutable revision saves, explicit import and worker-confirmed activation."""
+"""Immutable revision saves, runtime selection and worker-confirmed activation."""
 from django.conf import settings
-from django.core.exceptions import ValidationError
+from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import transaction
 from django.utils import timezone
 
 from .config_schema import (
     PUBLIC_SPECS, SCHEMA_VERSION, SECRET_SPECS, SETTING_SPECS, from_environment,
-    normalize, redacted, validate,
+    normalize, redacted, to_environment, validate,
 )
 from .constants import QUEUE_NAME
-from .credentials import CredentialStore
+from .credentials import CredentialError, CredentialStore
 from .models import (
-    SyncConfigurationActivation, SyncConfigurationEvent, SyncConfigurationRevision,
-    SyncConfigurationState, SyncCredential, SyncState,
+    SyncCredential, SyncCredentialVersion, SyncConfigurationActivation,
+    SyncConfigurationEvent, SyncConfigurationRevision, SyncConfigurationState,
+    SyncRun, SyncState,
 )
 from .services import SyncService, _scheduling_lock
 
@@ -107,6 +108,61 @@ class ConfigurationService:
         selected = SyncConfigurationRevision.objects.filter(
             pk=configuration.current_revision_id, status="active").first()
         return selected
+
+    def selected_for_run(self, run):
+        """Resolve one immutable run selection without mutating worker globals."""
+        from netbox_sync.report import sanitize_text
+
+        revision_id = getattr(run, "configuration_revision_id", None)
+        selected_revision = getattr(run, "configuration_revision", None)
+        if revision_id is None and selected_revision is None:
+            return {}, sanitize_text
+        imported_revision = not isinstance(selected_revision, SyncConfigurationRevision)
+        try:
+            with transaction.atomic():
+                selected = SyncRun.objects.select_for_update().select_related(
+                    "configuration_revision").get(pk=run.pk)
+                revision = selected.configuration_revision
+                if revision is None or (imported_revision and
+                                        revision.uuid != selected_revision.uuid):
+                    raise CredentialError
+                pinned = dict(selected.credential_versions or {})
+                if not pinned:
+                    credentials = SyncCredential.objects.select_for_update().filter(
+                        name__in=revision.credential_names,
+                        current_version__isnull=False).select_related("current_version")
+                    pinned = {credential.name: str(credential.current_version.uuid)
+                              for credential in credentials}
+                    if set(pinned) != set(revision.credential_names):
+                        raise CredentialError
+                    selected.credential_versions = pinned
+                    selected.save(update_fields=("credential_versions",))
+                    run.credential_versions = pinned
+                versions = SyncCredentialVersion.objects.filter(
+                    uuid__in=pinned.values()).select_related("credential")
+                by_uuid = {str(version.uuid): version for version in versions}
+                if set(by_uuid) != set(pinned.values()):
+                    raise CredentialError
+            store = self.credential_store or CredentialStore()
+            secrets = {}
+            for name, version_uuid in pinned.items():
+                version = by_uuid[version_uuid]
+                if version.credential.name != name:
+                    raise CredentialError
+                secrets[name] = store.decrypt(version)
+        except (CredentialError, ImproperlyConfigured, KeyError):
+            raise ActivationError("Selected configuration credentials are unavailable.") from None
+        environment, _ = to_environment(revision.payload, secrets)
+        environment["_NETBOX_SYNC_MANAGED_KEYS"] = "\0" + "\0".join(SETTING_SPECS)
+        secret_values = list(secrets.values())
+
+        def redact(text):
+            clean = sanitize_text(text)
+            for secret in secret_values:
+                clean = clean.replace(secret, "[redacted]")
+            return clean
+
+        return environment, redact
 
     def _request_activation(self, revision, actor):
         return SyncConfigurationActivation.objects.create(

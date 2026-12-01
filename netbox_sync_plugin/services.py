@@ -5,7 +5,7 @@ from contextlib import nullcontext
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
-from django.db import transaction
+from django.db import models, transaction
 from django.utils import timezone
 
 from netbox_sync.locking import RedisExecutionLock, RedisLockError
@@ -37,9 +37,12 @@ class SyncService:
         return self.job_runner
 
     def has_active_run(self):
-        return SyncRun.objects.filter(stage="pipeline", status__in=("queued", "running")).first()
+        return SyncRun.objects.filter(stage="pipeline").filter(
+            models.Q(status__in=("queued", "running")) |
+            models.Q(cancellation_requested_at__isnull=False)).first()
 
-    def enqueue(self, *, trigger="manual", requester=None, include_assetexplorer=True):
+    def enqueue(self, *, trigger="manual", requester=None, include_assetexplorer=True,
+                allow_cancelled=False):
         run = None
         try:
             # NetBox uses this advisory lock for recurrence reconciliation. Use
@@ -48,6 +51,9 @@ class SyncService:
             with _scheduling_lock():
                 with transaction.atomic():
                     existing = self.has_active_run()
+                    if (allow_cancelled and existing and existing.status == "cancelled"
+                            and existing.cancellation_requested_at is not None):
+                        existing = None
                     if existing:
                         try:
                             existing.newly_enqueued = False
@@ -55,8 +61,10 @@ class SyncService:
                             pass
                         return existing
                     state = self.get_state()
+                    from .configuration import ConfigurationService
                     run = SyncRun.objects.create(
                         trigger=trigger, requester=requester,
+                        configuration_revision=ConfigurationService().current(),
                         assetexplorer_state="pending" if include_assetexplorer else "skipped")
                     # enqueue_once() may return a future recurring job. Manual
                     # work always creates its own immediate RQ job/history row.
@@ -174,10 +182,17 @@ class SyncService:
         run.status = "running"
         run.started_at = timezone.now()
         run.save(update_fields=("status", "started_at"))
+        from .configuration import ActivationError, ConfigurationService
+        try:
+            environment, redact = ConfigurationService(worker=True).selected_for_run(run)
+        except ActivationError as exc:
+            run.finish("failed", str(exc))
+            return WorkerResult("failed", False, summary=str(exc))
         result = self.run_subprocess(lock=lock, run_id=run.pk,
-                                     log_callback=self._job_logger(run.job),
+                                     log_callback=self._job_logger(run.job, redact=redact),
                                      heartbeat_callback=self.heartbeat,
                                      timeout=self.worker_timeout,
+                                     environment=environment,
                                      include_assetexplorer=run.assetexplorer_state != "skipped")
         self.persist_result(run, result)
         return result
@@ -186,9 +201,9 @@ class SyncService:
     def heartbeat():
         SyncState.objects.update(last_heartbeat=timezone.now())
 
-    def _job_logger(self, job):
+    def _job_logger(self, job, *, redact=sanitize_text):
         def write(message):
-            clean = sanitize_text(message)
+            clean = redact(message)
             if job is not None:
                 import logging
                 job.log(logging.LogRecord("netbox_sync", logging.INFO, "", 0,

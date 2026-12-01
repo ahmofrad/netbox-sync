@@ -76,7 +76,7 @@ def _terminate(process):
 
 def run_subprocess(*, lock, log_callback=None, heartbeat_callback=None, timeout=86400,
                    include_assetexplorer=True, run_id=None, result_directory=None,
-                   heartbeat_interval=1.0):
+                   heartbeat_interval=1.0, environment=None):
     """The caller supplies an already-held shared lock; release is guaranteed."""
     output_name = None
     process = None
@@ -94,14 +94,21 @@ def run_subprocess(*, lock, log_callback=None, heartbeat_callback=None, timeout=
                    "--result-file", output_name]
         if not include_assetexplorer:
             command.append("--skip-assetexplorer")
-        environment = os.environ.copy()
-        environment["NETBOX_SYNC_WORKER"] = "1"
+        child_environment = os.environ.copy()
+        if environment is not None:
+            # Managed snapshots replace synchronizer configuration only. Other
+            # deployment variables such as queue and Django credentials remain.
+            for name in environment.pop("_NETBOX_SYNC_MANAGED_KEYS", "\0").strip("\0").split("\0"):
+                if name:
+                    child_environment.pop(name, None)
+            child_environment.update(environment)
+        child_environment["NETBOX_SYNC_WORKER"] = "1"
         if run_id:
-            environment["NETBOX_SYNC_RUN_ID"] = str(run_id)
+            child_environment["NETBOX_SYNC_RUN_ID"] = str(run_id)
         process_options = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
                            if os.name == "nt" else {"start_new_session": True})
         process = subprocess.Popen(command, stdout=subprocess.PIPE,
-                                   stderr=subprocess.STDOUT, text=True, env=environment,
+                                   stderr=subprocess.STDOUT, text=True, env=child_environment,
                                    **process_options)
 
         def stream_output():

@@ -4,8 +4,8 @@ from django.db import connection
 
 from netbox_sync.worker import WorkerResult
 from netbox_sync_plugin.models import (
-    SyncConfigurationActivation, SyncConfigurationRevision, SyncConnectionTest,
-    SyncFamilyResult, SyncIssue, SyncRun, SyncState,
+    SyncConfigurationActivation, SyncConfigurationRevision, SyncConfigurationState,
+    SyncConnectionTest, SyncFamilyResult, SyncIssue, SyncRun, SyncState,
 )
 from netbox_sync_plugin.services import SyncService
 
@@ -17,13 +17,15 @@ def plugin_tables():
     with connection.schema_editor() as editor:
         editor.create_model(get_user_model())
         editor.create_model(Job)
-        for model in (SyncState, SyncConfigurationRevision, SyncRun, SyncFamilyResult,
-                      SyncIssue, SyncConfigurationActivation, SyncConnectionTest):
+        for model in (SyncState, SyncConfigurationRevision, SyncConfigurationState,
+                      SyncRun, SyncFamilyResult, SyncIssue, SyncConfigurationActivation,
+                      SyncConnectionTest):
             editor.create_model(model)
     yield
     with connection.schema_editor() as editor:
         for model in (SyncConnectionTest, SyncConfigurationActivation, SyncIssue,
-                      SyncFamilyResult, SyncRun, SyncConfigurationRevision,
+                      SyncFamilyResult, SyncRun, SyncConfigurationState,
+                      SyncConfigurationRevision,
                       SyncState, Job, get_user_model()):
             editor.delete_model(model)
 
