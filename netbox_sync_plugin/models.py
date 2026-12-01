@@ -50,6 +50,14 @@ class SyncRun(models.Model):
     duration_seconds = models.PositiveIntegerField(null=True, blank=True)
     plugin_version = models.CharField(max_length=40, blank=True)
     source_revision = models.CharField(max_length=80, blank=True)
+    configuration_revision = models.ForeignKey(
+        "SyncConfigurationRevision", null=True, blank=True,
+        on_delete=models.PROTECT, related_name="runs")
+    credential_versions = models.JSONField(default=dict)
+    cancellation_requested_at = models.DateTimeField(null=True, blank=True)
+    cancellation_requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="+")
     assetexplorer_state = models.CharField(max_length=20, default="skipped")
     summary = models.CharField(max_length=500, blank=True)
     discovered = models.PositiveIntegerField(default=0)
@@ -63,7 +71,8 @@ class SyncRun(models.Model):
     class Meta:
         ordering = ("-queued_at", "-pk")
         indexes = [models.Index(fields=("status", "queued_at"))]
-        permissions = [("run_syncrun", "Can enqueue synchronization")]
+        permissions = [("run_syncrun", "Can enqueue synchronization"),
+                       ("cancel_syncrun", "Can cancel synchronization")]
         default_permissions = ("add", "change", "delete", "view")
 
     def apply_snapshot(self, snapshot):
@@ -140,3 +149,17 @@ class SyncIssue(models.Model):
             issue.occurrences += max(1, occurrences)
             issue.save(update_fields=("occurrences",))
         return issue
+
+
+from .configuration_models import (  # noqa: E402
+    SyncConfigurationActivation, SyncConfigurationEvent,
+    SyncConfigurationRevision, SyncConfigurationState, SyncConnectionTest,
+    SyncCredential, SyncCredentialVersion,
+)
+
+__all__ = [
+    "SyncState", "SyncRun", "SyncFamilyResult", "SyncIssue",
+    "SyncConfigurationRevision", "SyncConfigurationState", "SyncCredential",
+    "SyncCredentialVersion", "SyncConfigurationActivation",
+    "SyncConfigurationEvent", "SyncConnectionTest",
+]

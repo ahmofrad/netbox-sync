@@ -62,7 +62,10 @@ def test_run_permission_matches_netbox_generated_permission_name():
     from netbox_sync_plugin.views import RunSyncView
     view = RunSyncView()
     assert view.get_required_permission() == "netbox_sync_plugin.run_syncrun"
-    assert SyncRun._meta.permissions == [("run_syncrun", "Can enqueue synchronization")]
+    assert SyncRun._meta.permissions == [
+        ("run_syncrun", "Can enqueue synchronization"),
+        ("cancel_syncrun", "Can cancel synchronization"),
+    ]
 
 
 def test_plugin_has_no_inventory_destructive_view_or_delete_urls():

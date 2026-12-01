@@ -3,7 +3,9 @@ import pytest
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection, transaction
 
-from netbox_sync_plugin.models import SyncFamilyResult, SyncIssue, SyncRun, SyncState
+from netbox_sync_plugin.models import (
+    SyncConfigurationRevision, SyncFamilyResult, SyncIssue, SyncRun, SyncState,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -13,11 +15,12 @@ def plugin_tables():
     with connection.schema_editor() as editor:
         editor.create_model(get_user_model())
         editor.create_model(Job)
-        for model in (SyncState, SyncRun, SyncFamilyResult, SyncIssue):
+        for model in (SyncState, SyncConfigurationRevision, SyncRun, SyncFamilyResult, SyncIssue):
             editor.create_model(model)
     yield
     with connection.schema_editor() as editor:
-        for model in (SyncIssue, SyncFamilyResult, SyncRun, SyncState, Job, get_user_model()):
+        for model in (SyncIssue, SyncFamilyResult, SyncRun, SyncConfigurationRevision,
+                      SyncState, Job, get_user_model()):
             editor.delete_model(model)
 
 
@@ -56,7 +59,8 @@ def test_run_family_issue_fields_and_permissions():
     assert "run_syncrun" in dict(SyncRun._meta.permissions)
     fields = {field.name for model in (SyncState, SyncRun, SyncFamilyResult, SyncIssue)
               for field in model._meta.fields}
-    assert not any(word in field for field in fields for word in ("token", "password", "secret", "credential"))
+    assert fields.isdisjoint({"token", "password", "secret", "credential_value", "ciphertext"})
+    assert "credential_versions" in fields  # Nonsecret UUID references only.
 
 
 def test_retention_keeps_newest_completed_runs_only():
