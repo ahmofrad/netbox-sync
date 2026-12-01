@@ -151,10 +151,10 @@ def test_template_uses_local_assets_accessible_chart_and_confirmed_csrf_post():
 
 def test_navigation_exposes_operations_only_with_history_permission():
     from netbox_sync_plugin import navigation
-    assert len(navigation.menu_items) == 1
     item = navigation.menu_items[0]
     assert item.link == "plugins:netbox_sync_plugin:operations"
     assert item.permissions == ("netbox_sync_plugin.view_syncrun",)
+    assert all("superuser" in item.permissions for item in navigation.menu_items[1:])
 
 
 def test_current_health_requires_device_permission_and_restricts_queryset(monkeypatch):

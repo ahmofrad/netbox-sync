@@ -69,9 +69,15 @@ def test_run_permission_matches_netbox_generated_permission_name():
 
 
 def test_plugin_has_no_inventory_destructive_view_or_delete_urls():
-    from netbox_sync_plugin import views
+    from netbox_sync_plugin import configuration_views, views
     from netbox_sync_plugin.urls import urlpatterns
     public_actions = {name for name in dir(views.RunSyncView) if not name.startswith("_")}
     assert not ({"get", "put", "patch", "delete"} & public_actions)
-    assert {route.name for route in urlpatterns} == {"operations", "run"}
+    for view in (
+        configuration_views.ConfigurationFormView, configuration_views.ImportConfigurationView,
+        configuration_views.ConfigurationHistoryView,
+        configuration_views.ConnectionTestsPlaceholderView,
+    ):
+        assert not ({"delete", "put", "patch"} & set(view.http_method_names))
+    assert not any("delete" in route.name or "remove" in route.name for route in urlpatterns)
     assert SyncRun._meta.model_name == "syncrun"

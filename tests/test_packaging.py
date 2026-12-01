@@ -47,6 +47,9 @@ def test_artifacts_include_all_runtime_packages_and_plugin_data(artifacts):
         "netbox_sync_plugin/templates/netbox_sync_plugin/collectors.html",
         "netbox_sync_plugin/templates/netbox_sync_plugin/mappings.html",
         "netbox_sync_plugin/templates/netbox_sync_plugin/credentials.html",
+        "netbox_sync_plugin/templates/netbox_sync_plugin/configuration_confirm.html",
+        "netbox_sync_plugin/templates/netbox_sync_plugin/configuration_history.html",
+        "netbox_sync_plugin/templates/netbox_sync_plugin/connection_tests_placeholder.html",
         "netbox_sync_plugin/static/netbox_sync_plugin/control-center.css",
         "netbox_sync_plugin/static/netbox_sync_plugin/control-center.js",
         "netbox_sync_plugin/static/netbox_sync_plugin/operations.css",
@@ -108,7 +111,7 @@ django.setup()
 from netbox_sync_plugin.models import SyncRun
 from netbox_sync_plugin import navigation
 assert SyncRun._meta.get_field('job').remote_field.model == 'core.Job'
-assert len(navigation.menu_items) == 1
+assert len(navigation.menu_items) == 7
 for relative in (
     'migrations/0001_initial.py',
     'templates/netbox_sync_plugin/operations.html',
@@ -116,6 +119,9 @@ for relative in (
     'templates/netbox_sync_plugin/collectors.html',
     'templates/netbox_sync_plugin/mappings.html',
     'templates/netbox_sync_plugin/credentials.html',
+    'templates/netbox_sync_plugin/configuration_confirm.html',
+    'templates/netbox_sync_plugin/configuration_history.html',
+    'templates/netbox_sync_plugin/connection_tests_placeholder.html',
     'static/netbox_sync_plugin/control-center.css',
     'static/netbox_sync_plugin/control-center.js',
     'static/netbox_sync_plugin/operations.css',

@@ -75,7 +75,7 @@ def queue_activation(activation_id):
 
 class ConfigurationService:
     def __init__(self, *, sync_service=None, credential_store=None, worker=False):
-        self.sync_service = sync_service or SyncService()
+        self.sync_service = sync_service or (SyncService() if worker else None)
         self.credential_store = credential_store
         self.worker = worker or bool(settings.NETBOX_SYNC_WORKER
                                      if hasattr(settings, "NETBOX_SYNC_WORKER") else False)
@@ -90,7 +90,9 @@ class ConfigurationService:
         metadata = {}
         for name in SECRET_SPECS:
             if name in values:
-                metadata[name] = bool(values[name])
+                value = values[name]
+                metadata[name] = (value.get("configured", False) if isinstance(value, dict)
+                                  else bool(value))
             elif current is not None:
                 previous = current.payload.get(name, {})
                 metadata[name] = bool(isinstance(previous, dict) and previous.get("configured"))
@@ -111,14 +113,27 @@ class ConfigurationService:
             revision=revision, status="queued", response="Worker activation requested")
 
     def save(self, values, actor, base_revision, source="form"):
+        if base_revision is not None and not isinstance(base_revision, SyncConfigurationRevision):
+            base_revision = SyncConfigurationRevision.objects.filter(uuid=base_revision).first()
+            if base_revision is None:
+                raise ValidationError("Configuration changed since it was opened.")
         normalized = normalize(values)
         with transaction.atomic():
             configuration, _ = SyncConfigurationState.objects.select_for_update().get_or_create(key="default")
             current = SyncConfigurationRevision.objects.filter(pk=configuration.current_revision_id).first()
             expected = base_revision.pk if base_revision is not None else None
             if expected != (current.pk if current is not None else None):
-                raise ValidationError("Configuration changed since it was opened.")
+                latest = SyncConfigurationRevision.objects.order_by("-number").first()
+                if (latest is None or latest.pk != expected or current is not None
+                        or latest.status not in ("pending", "failed")):
+                    raise ValidationError("Configuration changed since it was opened.")
+                current = latest
             secret_metadata = self._secret_metadata(values, current)
+            stored_names = set(SyncCredential.objects.filter(
+                current_version__isnull=False).values_list("name", flat=True))
+            for name in SECRET_SPECS:
+                if name not in values and not secret_metadata.get(name) and name in stored_names:
+                    secret_metadata[name] = True
             supplied = {name for name, configured in secret_metadata.items() if configured}
             errors = validate(normalized, supplied)
             if errors:
@@ -128,7 +143,8 @@ class ConfigurationService:
             payload.update({name: {"configured": configured}
                             for name, configured in secret_metadata.items()})
             credential_names = sorted(supplied)
-            if current is not None and current.payload == payload and current.credential_names == credential_names:
+            if (source != "clone" and current is not None and current.payload == payload
+                    and current.credential_names == credential_names):
                 return current
             number = (SyncConfigurationRevision.objects.order_by("-number").values_list(
                 "number", flat=True).first() or 0) + 1
@@ -162,10 +178,6 @@ class ConfigurationService:
         if self.current() == revision or revision.status not in ("pending", "failed"):
             raise ValidationError("This revision does not require activation.")
         with transaction.atomic():
-            if set(revision.credential_versions.values_list("name", flat=True)):
-                # Names live on the related credential; this branch is never the
-                # validator, the locked mapping below is authoritative.
-                pass
             expected = set(revision.credential_versions.values_list("uuid", flat=True))
             actual = {credential.current_version.uuid for credential in SyncCredential.objects.select_for_update().filter(
                 name__in=revision.credential_names).select_related("current_version")}

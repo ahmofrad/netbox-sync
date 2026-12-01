@@ -1,14 +1,6 @@
-"""NetBox navigation exposes only the permission-protected Operations page."""
+"""Native NetBox navigation; server-side view authorization remains authoritative."""
 try:
     from netbox.plugins import PluginMenuItem
-
-    menu_items = (
-        PluginMenuItem(
-            link="plugins:netbox_sync_plugin:operations",
-            link_text="Netbox-sync Operations",
-            permissions=("netbox_sync_plugin.view_syncrun",),
-        ),
-    )
 except ImportError:
     class PluginMenuItem:
         """Metadata-only fallback for isolated tests without NetBox."""
@@ -17,10 +9,23 @@ except ImportError:
             self.link_text = link_text
             self.permissions = permissions
 
-    menu_items = (
-        PluginMenuItem(
-            link="plugins:netbox_sync_plugin:operations",
-            link_text="Netbox-sync Operations",
-            permissions=("netbox_sync_plugin.view_syncrun",),
-        ),
-    )
+
+_OPERATIONS = PluginMenuItem(
+    link="plugins:netbox_sync_plugin:operations", link_text="Operations",
+    permissions=("netbox_sync_plugin.view_syncrun",))
+
+
+def _configuration_item(name, text):
+    return PluginMenuItem(link="plugins:netbox_sync_plugin:" + name,
+                          link_text=text, permissions=("superuser",))
+
+
+menu_items = (
+    _OPERATIONS,
+    _configuration_item("general_settings", "General settings"),
+    _configuration_item("collectors", "Collectors"),
+    _configuration_item("mappings", "Mappings"),
+    _configuration_item("credentials", "Credentials"),
+    _configuration_item("connection_tests", "Connection tests"),
+    _configuration_item("configuration_history", "Configuration history"),
+)

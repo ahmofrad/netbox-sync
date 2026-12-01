@@ -43,6 +43,7 @@ class ConfigurationForm(forms.Form):
         self.revision = revision
         self._payload = revision.payload if revision is not None else {}
         self._initial = self.initial_values(revision)
+        kwargs.pop("initial", None)
         self._submitted_secrets = {}
         if data is not None:
             data = data.copy()
@@ -77,7 +78,7 @@ class ConfigurationForm(forms.Form):
 
     def clean(self):
         cleaned = super().clean()
-        unknown = set(self.data) - set(self.fields) - {"csrfmiddlewaretoken"}
+        unknown = set(self.data) - set(self.fields) - {"csrfmiddlewaretoken", "confirm"}
         for name in sorted(unknown):
             if name.endswith("_action") or name.startswith(("mapping_", "row_")):
                 continue
@@ -89,12 +90,20 @@ class ConfigurationForm(forms.Form):
         if not hasattr(self, "cleaned_data"):
             raise ValueError("Validate the form before reading candidate values.")
         values = dict(self._payload)
+        if self.revision is not None:
+            values.update(normalize(self._payload))
+        if self.revision is None:
+            values.update({name: [] for name, spec in PUBLIC_SPECS.items()
+                           if spec.kind == "cidr-list"})
         for name in self._public_names:
             if name in self.cleaned_data:
                 values[name] = self.cleaned_data[name]
         for name in self._secret_names:
             submitted = self._submitted_secrets.get(name)
-            values[name] = submitted if submitted else None
+            if submitted:
+                values[name] = submitted
+            elif name not in self._payload:
+                values[name] = None
         return values
 
 

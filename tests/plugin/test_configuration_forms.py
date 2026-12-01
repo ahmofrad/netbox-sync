@@ -46,7 +46,7 @@ def test_forms_initial_values_and_blank_secrets():
     assert "NETBOX_SYNC_ENCRYPTION_KEYS" not in rendered
     blank = CredentialsForm(data={"NETBOX_TOKEN": ""}, revision=selected)
     assert blank.is_valid(), blank.errors
-    assert blank.candidate_values()["NETBOX_TOKEN"] is None
+    assert blank.candidate_values()["NETBOX_TOKEN"] == {"configured": True}
 
 
 def test_mapping_invalid_rows_and_empty_collectors():
@@ -94,6 +94,12 @@ def test_secret_character_roundtrip(caplog):
     assert form.candidate_values()["REDFISH_USER"] is None
 
 
+def test_new_credentials_form_does_not_enable_default_collectors():
+    form = CredentialsForm(data={"NETBOX_TOKEN": "synthetic"})
+    assert form.is_valid(), form.errors
+    assert form.candidate_values()["BMC_RANGES"] == []
+
+
 def test_unknown_public_or_secret_fields_are_rejected():
     form = CredentialsForm(data={"NETBOX_TOKEN": "synthetic", "MCP_TOKEN": "unrelated"}, revision=revision())
     assert not form.is_valid()
@@ -119,7 +125,7 @@ def test_native_form_templates_and_assets_preserve_netbox_shell():
 
 
 def test_partial_page_submission_retains_unrelated_configuration():
-    selected = revision(LOG_LEVEL="DEBUG")
+    selected = revision(LOG_LEVEL="DEBUG", SAN_RANGES=["192.0.2.32/29", "198.51.100.32/29"])
     form = GeneralSettingsForm(data={
         "NETBOX_URL": "https://netbox.test", "LOG_LEVEL": "INFO",
         "interval_minutes": "60", "worker_timeout": "86400",
@@ -131,6 +137,8 @@ def test_partial_page_submission_retains_unrelated_configuration():
     assert form.is_valid(), form.errors
     assert form.candidate_values()["BMC_RANGES"] == []
     assert form.candidate_values()["NETBOX_TOKEN"] == {"configured": True}
+    assert form.candidate_values()["interval_minutes"] == 60
+    assert form.candidate_values()["SAN_RANGES"] == ["192.0.2.32/29", "198.51.100.32/29"]
 
 
 def test_initial_mapping_and_range_widgets_are_human_readable():
