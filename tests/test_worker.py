@@ -3,6 +3,8 @@ import json
 import os
 import threading
 
+import pytest
+
 from netbox_sync import worker
 
 
@@ -40,6 +42,46 @@ class FakeProcess:
     def kill(self):
         self.killed = True
         self.returncode = -9
+
+
+def test_worker_persists_result_before_releasing_owned_lock(monkeypatch, tmp_path):
+    process = FakeProcess()
+
+    def start_child(command, **kwargs):
+        with open(command[command.index("--result-file") + 1], "w") as stream:
+            json.dump({"succeeded": True}, stream)
+        return process
+
+    monkeypatch.setattr(worker.subprocess, "Popen", start_child)
+    events = []
+
+    def complete(result):
+        events.append(("persist", result.status))
+        assert not lock.released
+
+    lock = FakeLock()
+    lock.release = lambda: events.append(("release", None)) or setattr(lock, "released", True)
+    result = worker.run_subprocess(lock=lock, result_directory=tmp_path, result_callback=complete)
+    assert result.status == "succeeded"
+    assert events == [("persist", "succeeded"), ("release", None)]
+
+
+def test_worker_releases_lock_when_result_persistence_fails(monkeypatch, tmp_path):
+    process = FakeProcess()
+
+    def start_child(command, **kwargs):
+        with open(command[command.index("--result-file") + 1], "w") as stream:
+            json.dump({"succeeded": True}, stream)
+        return process
+
+    monkeypatch.setattr(worker.subprocess, "Popen", start_child)
+    lock = FakeLock()
+    with pytest.raises(RuntimeError, match="persistence unavailable"):
+        worker.run_subprocess(
+            lock=lock, result_directory=tmp_path,
+            result_callback=lambda result: (_ for _ in ()).throw(
+                RuntimeError("persistence unavailable")))
+    assert lock.released is True
 
 
 def test_worker_redacts_secret_output_and_preserves_parent_environment(monkeypatch, tmp_path):

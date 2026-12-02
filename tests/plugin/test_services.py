@@ -37,6 +37,8 @@ def clear_job_runner():
 def disable_postgres_advisory_lock(monkeypatch):
     import netbox_sync_plugin.services as services
     monkeypatch.setattr(services, "_scheduling_lock", lambda: services.nullcontext())
+    monkeypatch.setattr(services.SyncService, "CancellationPredicate",
+                        staticmethod(lambda run: False))
 
 
 class JobQuerySet:

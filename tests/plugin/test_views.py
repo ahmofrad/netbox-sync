@@ -65,7 +65,7 @@ def test_operations_distinguishes_queued_running_and_stale_heartbeat(monkeypatch
     from django.utils import timezone
     state = SimpleNamespace(schedule_enabled=True, interval_minutes=60,
                             last_heartbeat=timezone.now() - timedelta(hours=1))
-    active = SimpleNamespace(status="queued")
+    active = SimpleNamespace(pk=1, status="queued")
     service = SimpleNamespace(has_active_run=lambda: active,
                               next_scheduled_run=lambda state: "next-run")
     monkeypatch.setattr(views, "SyncService", lambda: service)

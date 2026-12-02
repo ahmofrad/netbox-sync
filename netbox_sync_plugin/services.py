@@ -45,7 +45,60 @@ class SyncService:
     def has_active_run(self):
         return SyncRun.objects.filter(stage="pipeline").filter(
             models.Q(status__in=("queued", "running")) |
-            models.Q(cancellation_requested_at__isnull=False)).first()
+            models.Q(status="cancelled", finished_at__isnull=True,
+                     cancellation_requested_at__isnull=False)).first()
+
+    def cancel(self, run_id, requester, confirmed):
+        """Request only this run's graceful worker cleanup, never global RQ stop."""
+        from .models import SyncConfigurationEvent
+        if confirmed is not True:
+            raise ValidationError("Explicit confirmation is required for cancellation.")
+        if not isinstance(run_id, int) or isinstance(run_id, bool):
+            return None
+        with _scheduling_lock(), transaction.atomic():
+            selected = SyncRun.objects.select_for_update().filter(
+                pk=run_id, stage="pipeline").first()
+            if selected is None:
+                return None
+            if selected.status not in ("queued", "running"):
+                return selected
+            if selected.cancellation_requested_at is not None:
+                return selected
+            selected.cancellation_requested_at = timezone.now()
+            selected.cancellation_requested_by = requester
+            selected.summary = "Cancellation requested; waiting for worker cleanup"
+            selected.save(update_fields=(
+                "cancellation_requested_at", "cancellation_requested_by", "summary"))
+            SyncConfigurationEvent.objects.create(
+                revision=selected.configuration_revision, actor=requester,
+                kind="cancellation", message="Synchronization cancellation requested")
+        if selected.status == "running":
+            return selected
+        pending_job = selected.job
+        if pending_job is None:
+            selected.finish("cancelled", "Synchronization cancelled")
+            return selected
+        # NetBox Job.delete() calls fetch_job(...).cancel() on the selected RQ
+        # job and clears this foreign key through on_delete=SET_NULL. Never use
+        # it for an already running job: its child owns the cancellation poll.
+        if (pending_job.pk is None
+                or getattr(pending_job, "status", None) not in ("pending", "scheduled")):
+            return selected
+        try:
+            pending_job.delete()
+        except Exception:
+            # NetBox deletes its job row before contacting Redis. If that
+            # backend call fails, no queued NetBox job remains to start this
+            # row; a still-linked running job must use the worker predicate.
+            selected.refresh_from_db(fields=("job", "status"))
+            if selected.job is None and selected.status == "queued":
+                selected.finish("cancelled", "Synchronization cancelled")
+            return selected
+        selected.refresh_from_db(fields=("job", "status"))
+        if selected.job is not None or selected.status != "queued":
+            return selected
+        selected.finish("cancelled", "Synchronization cancelled")
+        return selected
 
     def enqueue(self, *, trigger="manual", requester=None, include_assetexplorer=True,
                 allow_cancelled=False):
@@ -179,6 +232,10 @@ class SyncService:
         return run_subprocess(**kwargs)
 
     def execute(self, run, *, lock_timeout=0):
+        if self.CancellationPredicate(run):
+            result = WorkerResult("cancelled", False, summary="Synchronization cancelled")
+            run.finish(result.status, result.summary)
+            return result
         try:
             lock = self.acquire_lock(lock_timeout) if lock_timeout else self.acquire_lock()
         except RedisLockError as exc:
@@ -201,8 +258,13 @@ class SyncService:
                                      environment_overrides=environment,
                                      redaction_values=getattr(redact, "redaction_values", ()),
                                      cancellation_callback=lambda: self.CancellationPredicate(run),
+                                     result_callback=lambda outcome: (
+                                         self.persist_result(run, outcome)
+                                         if outcome is not None else None),
                                      include_assetexplorer=run.assetexplorer_state != "skipped")
-        self.persist_result(run, result)
+        # Test doubles and legacy integrations may not use the worker callback.
+        if run.status not in ("succeeded", "partial", "failed", "cancelled"):
+            self.persist_result(run, result)
         return result
 
     @staticmethod

@@ -50,9 +50,23 @@
       {% if active_run %}
         <strong>Synchronization {{ active_run.status }}</strong>
         <span>Run #{{ active_run.pk }} · {{ active_run.trigger|title }} · {% if worker_state == 'queued' %}Waiting for a background worker{% else %}Background worker execution{% endif %}</span>
+        {% if active_run.cancellation_requested_at %}<strong role="status">Cancellation requested; worker cleanup is finishing.</strong>{% endif %}
+        <span>Inventory already reconciled is not rolled back; some operations may finish before the child stops.</span>
+        {% if can_cancel and cancel_action %}
+          <form method="post" action="{{ cancel_action }}" class="sync-run-form">
+            {% csrf_token %}
+            <input type="hidden" name="confirm" value="yes">
+            <button type="submit" class="btn btn-danger"
+                    data-sync-confirm="Cancel only this synchronization run? Some operations may finish. Inventory already reconciled is not rolled back."
+                    {% if active_run.cancellation_requested_at %}disabled{% endif %}>
+              {% if active_run.cancellation_requested_at %}Cancellation requested{% else %}Cancel synchronization{% endif %}
+            </button>
+          </form>
+        {% endif %}
       {% elif selected_run %}
         <strong>Selected run {{ selected_run.get_status_display }}</strong>
         <span>Run #{{ selected_run.pk }} · Finished {{ selected_run.finished_at|default:'time unavailable' }} · {{ selected_run.duration_seconds|default:'0' }} seconds · AssetExplorer {{ selected_run.assetexplorer_state }}</span>
+        {% if selected_run.status == 'cancelled' %}<strong role="status">Synchronization cancelled. Inventory already reconciled is not rolled back.</strong>{% endif %}
       {% else %}
         <strong>No completed synchronization history</strong>
         <span>Use a confirmed manual run or the configured schedule to begin.</span>

@@ -7,7 +7,7 @@ def test_execute_uses_supported_worker_arguments(monkeypatch):
     from netbox_sync_plugin.services import SyncService
 
     monkeypatch.setattr(SyncService, "CancellationPredicate",
-                        staticmethod(lambda run: lambda: False))
+                        staticmethod(lambda run: False))
     service = SyncService()
     captured = {}
     lock = SimpleNamespace()

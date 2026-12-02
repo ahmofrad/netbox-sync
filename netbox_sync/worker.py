@@ -67,13 +67,14 @@ def _terminate(process):
 def run_subprocess(*, lock, log_callback=None, heartbeat_callback=None, timeout=86400,
                    include_assetexplorer=True, run_id=None, result_directory=None,
                    heartbeat_interval=1.0, environment=None, environment_overrides=None,
-                   redaction_values=(), cancellation_callback=None):
+                   redaction_values=(), cancellation_callback=None, result_callback=None):
     """The caller supplies an already-held shared lock; release is guaranteed."""
     redaction_values = tuple(value for value in redaction_values if value)
     output_name = None
     process = None
     ownership_lost = threading.Event()
     cleanup_error = None
+    result = None
     try:
         fd, output_name = tempfile.mkstemp(prefix="netbox-sync-result-", suffix=".json",
                                            dir=result_directory)
@@ -156,22 +157,26 @@ def run_subprocess(*, lock, log_callback=None, heartbeat_callback=None, timeout=
             ownership_lost.set()
             _terminate(process)
         if timed_out:
-            return WorkerResult("failed", False, returncode=process.returncode,
-                                summary="Synchronization timed out")
+            result = WorkerResult("failed", False, returncode=process.returncode,
+                                  summary="Synchronization timed out")
+            return result
         if ownership_lost.is_set():
-            return WorkerResult("failed", False, returncode=process.returncode,
-                                summary="Execution lock ownership was lost; synchronization stopped")
+            result = WorkerResult("failed", False, returncode=process.returncode,
+                                  summary="Execution lock ownership was lost; synchronization stopped")
+            return result
         try:
             with open(output_name, encoding="utf-8") as stream:
                 payload = _sanitize_payload(json.load(stream), redaction_values)
         except (OSError, ValueError) as exc:
             if cancelled:
-                return WorkerResult("cancelled", False, returncode=process.returncode,
-                                    summary="Synchronization cancelled")
+                result = WorkerResult("cancelled", False, returncode=process.returncode,
+                                      summary="Synchronization cancelled")
+                return result
             summary = ("Synchronization subprocess failed" if process.returncode != 0 else
                        f"Synchronization result unavailable: {type(exc).__name__}")
-            return WorkerResult("failed", False, returncode=process.returncode,
-                                summary=summary)
+            result = WorkerResult("failed", False, returncode=process.returncode,
+                                  summary=summary)
+            return result
         succeeded = bool(payload.get("succeeded"))
         partial = bool(payload.get("partial"))
         summary = payload.get("summary")
@@ -181,15 +186,17 @@ def run_subprocess(*, lock, log_callback=None, heartbeat_callback=None, timeout=
                 summary = f"Synchronization {'partially completed' if partial else 'failed'}: {failures[0].get('message', 'stage failed')}"
             else:
                 summary = "Synchronization completed successfully" if succeeded else "Synchronization failed"
-        return WorkerResult(
+        result = WorkerResult(
             "cancelled" if cancelled else "succeeded" if succeeded else "partial" if partial else "failed",
             succeeded and not cancelled, partial, process.returncode,
             sanitize_text(summary, secrets=redaction_values), payload)
+        return result
     except KeyboardInterrupt:
         if process is not None:
             _terminate(process)
-        return WorkerResult("cancelled", False, returncode=process.returncode if process else None,
-                            summary="Synchronization cancelled")
+        result = WorkerResult("cancelled", False, returncode=process.returncode if process else None,
+                              summary="Synchronization cancelled")
+        return result
     finally:
         if process is not None and process.returncode is None:
             _terminate(process)
@@ -199,11 +206,18 @@ def run_subprocess(*, lock, log_callback=None, heartbeat_callback=None, timeout=
             except OSError:
                 pass
         try:
-            lock.release()
-        except RedisLockError as exc:
-            cleanup_error = WorkerResult(
-                "failed", False, returncode=process.returncode if process else None,
-                summary=sanitize_text(f"Execution lock cleanup failed: {exc}",
-                                      secrets=redaction_values))
+            if result_callback is not None:
+                if cleanup_error is not None:
+                    result_callback(cleanup_error)
+                else:
+                    result_callback(result)
+        finally:
+            try:
+                lock.release()
+            except RedisLockError as exc:
+                cleanup_error = WorkerResult(
+                    "failed", False, returncode=process.returncode if process else None,
+                    summary=sanitize_text(f"Execution lock cleanup failed: {exc}",
+                                          secrets=redaction_values))
     if cleanup_error is not None:
         return cleanup_error

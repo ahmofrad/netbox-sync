@@ -122,6 +122,11 @@ class OperationsView(ContentTypePermissionRequiredMixin, TemplateView):
                         if selected else 0),
             "completion_percent": self._completion_percent(selected),
             "run_action": operations_url().replace("operations/", "run/"),
+            "cancel_run": (active if active and active.status in ("queued", "running")
+                           else selected),
+            "can_cancel": self.request.user.has_perm("netbox_sync_plugin.cancel_syncrun"),
+            "cancel_action": (operations_url().replace("operations/", f"runs/{active.pk}/cancel/")
+                              if active and active.status in ("queued", "running") else ""),
         })
         return context
 
