@@ -1,6 +1,6 @@
 # NetBox sync plugin deployment
 
-The `netbox-sync-plugin` distribution contains the synchronization engine, the NetBox 4.5.1 plugin, and the read-only MCP service. Installation and scheduling do not change device inventory. Reconciliation continues to use `pynetbox`; the plugin stores only private operational history and settings, never synchronization credentials.
+The `netbox-sync-plugin` distribution contains the synchronization engine, the NetBox 4.5.1 plugin, and the read-only MCP service. Installation and scheduling do not change device inventory. Reconciliation continues to use `pynetbox`; the plugin stores private operational history and public configuration, and encrypts managed synchronization credentials in immutable database versions. Credential values are write-only in NetBox.
 
 ## Install on a disposable NetBox 4.5.1 instance
 
@@ -33,13 +33,23 @@ These are nonsecret operational defaults. Apply only plugin-owned migrations and
 python manage.py migrate netbox_sync_plugin
 python manage.py collectstatic --no-input
 python manage.py check
+python manage.py makemigrations netbox_sync_plugin --check --dry-run
 ```
 
 Set `schedule_enabled` to `True` only when a native recurring job is desired. Its interval is expressed in minutes. These configured values initialize the `SyncState` singleton when it is first created; later database state is retained rather than overwritten on startup. The `SyncState` singleton anchors the recurring NetBox job; scheduling is disabled by default. Confirmed manual runs always use an immediate job, separate from recurrence; schedule reconciliation selects only recurring jobs and cannot cancel a pending or running manual job. Immediate enqueue and recurrence reconciliation share NetBox's scheduling advisory lock. If NetBox's post-commit RQ insertion fails, the durable run is marked failed and the UI reports a queue error. Recurring jobs retain the dedicated queue, configured timeout, and pipeline options. Disabling scheduling and running `python manage.py netbox_sync schedule` removes anchored future jobs without deleting active execution history.
 
-Provide the existing synchronization environment only in the worker/command process environment or protected service configuration. This includes `NETBOX_URL`, `NETBOX_TOKEN`, enabled collector settings, and optional AssetExplorer settings. Do not place these values in `PLUGINS_CONFIG`, the database, command-line arguments, templates, or logs. A pipeline executes in a fresh subprocess for each run, so import-time configuration and per-process caches are not reused.
+Legacy environment execution remains available until a superuser explicitly imports or saves managed configuration. Supply existing settings through protected worker/command service configuration, not `PLUGINS_CONFIG`, command-line arguments, templates, or logs. Once managed configuration is active, the selected revision and its pinned credential versions replace only synchronization variables in each fresh child environment; the parent and unrelated deployment variables remain unchanged.
 
-Start the dedicated worker and manage jobs through NetBox:
+Before using managed configuration, generate independent Fernet key material with the project's secret-generation procedure and store it in a protected secret manager. Configure both web and worker processes with the same `NETBOX_SYNC_ENCRYPTION_KEYS` JSON object and `NETBOX_SYNC_ACTIVE_ENCRYPTION_KEY` key identifier. Use a restricted secret store or environment-file mechanism supported by the deployment; never place the key map in `PLUGINS_CONFIG`, source control, CLI arguments, templates, logs, or a plugin-generated `.env`. Back up the key map and its identifiers securely, separately from the database. Losing every key used by stored versions makes managed credential saves, tests, and runs fail with a sanitized error; restore the exact backed-up keys or deliberately re-enter every required credential. The plugin cannot recover plaintext from an unavailable key.
+
+Example shape only—generate real values out of band and do not copy these placeholders into a working secret store:
+
+```text
+NETBOX_SYNC_ACTIVE_ENCRYPTION_KEY=primary
+NETBOX_SYNC_ENCRYPTION_KEYS={"primary":"<independently-generated-fernet-key>"}
+```
+
+The distribution declares `cryptography>=42`; installation must include it in both web and worker environments. Start the dedicated worker and manage jobs through NetBox:
 
 ```bash
 python manage.py rqworker netbox_sync_plugin.sync
@@ -48,7 +58,10 @@ python manage.py netbox_sync run
 python manage.py netbox_sync run --skip-assetexplorer
 python manage.py netbox_sync run --lock-timeout 0  # fail immediately on conflict; positive values wait up to N seconds
 python manage.py netbox_sync cleanup
+python manage.py netbox_sync rotate-credentials
 ```
+
+`rotate-credentials` accepts no key, plaintext, import, or export option. Its output contains only a completion/failure message and the number of re-encrypted versions. Rotation runs in one database transaction, locks credential history, updates only encryption envelopes and key identifiers, and preserves every logical credential/version ID and run/connection-test snapshot mapping. Keep the previous key in the protected key map throughout rotation and verification. A missing or invalid key fails generically without a partial rotation.
 
 The RQ worker timeout and plugin `worker_timeout` must accommodate a complete discovery-plus-AssetExplorer run. A shorter RQ timeout can interrupt graceful cleanup. The default shared lock TTL is 24 hours, with owner-checked heartbeat renewal and release. While a run is active, the plugin parent also persists `SyncState.last_heartbeat`; the dashboard uses that timestamp as worker-health evidence, not as proof that a selected historical run succeeded. Crash recovery relies on TTL expiry; a stale lock is never simply deleted. Timeout or ownership loss signals the fresh subprocess's dedicated process group, waits briefly, and then kills it if necessary.
 
@@ -67,6 +80,7 @@ Grant permissions independently:
 
 - `netbox_sync_plugin.view_syncrun`: view Operations and private run history.
 - `netbox_sync_plugin.run_syncrun`: enqueue a confirmed synchronization.
+- `netbox_sync_plugin.cancel_syncrun`: request confirmed cancellation of a queued or running synchronization.
 
 Starting a run also requires CSRF validation and the explicit confirmation field. GET requests never enqueue work. A queued or running pipeline prevents duplicate enqueueing. Device health is additionally restricted by normal `dcim.view_device` permission and `Device.objects.restrict(user, "view")`; users without it receive no health details.
 
@@ -85,6 +99,26 @@ Health checks cover:
 Chart precedence is **offline → attention → healthy**. Detailed checks may overlap, but each device appears in exactly one chart category. Detail links contain device IDs only, never serials or asset tags, and are capped at 100 IDs. Empty inventory, unavailable health, unavailable worker heartbeat, and absent run history are distinct states; a health query failure is not displayed as zero healthy devices. The schedule panel shows the next anchored run when available. Queued work is not described as an active worker, and heartbeats older than ten minutes are explicitly marked stale.
 
 The page uses local CSS and JavaScript and an accessible SVG chart. It performs no discovery, MCP query, automatic refresh, or background network request in the web process.
+
+## Managed configuration, tests, and cancellation
+
+All configuration, import, credential, connection-test, and configuration-history pages are superuser-only. They live below `/plugins/netbox-sync/` and use the native NetBox layout; Operations retains its separate object permissions. Use **General settings**, **Collectors**, **Mappings**, and **Credentials** to save a complete validated revision, or use **Import environment** while no configuration revision exists. Import GET is a side-effect-free preview; only a confirmed POST performs the one-time import. Existing environment-based execution is unchanged until that explicit action.
+
+Configuration history exposes redacted diffs and activation status, never credential values. Credentials can only be entered or replaced: blank fields retain the existing version, and a replacement creates a new immutable version without displaying the old or new value. Scheduling changes activate only after the worker successfully reconciles the recurring job; failed activation preserves the previous operational state and can be retried from history. Runs and connection tests resolve the selected immutable configuration and pin current credential versions when first queued; retries reuse exactly those versions.
+
+**Connection tests** are confirmed, read-only worker jobs. They accept only configured API targets and addresses within saved ranges, use bounded client/job timeouts, and return fixed sanitized outcomes. The web process never probes devices or performs range scans or promotion. Successful, failed, and unsupported tests remain in the private test history.
+
+Grant `netbox_sync_plugin.cancel_syncrun` independently to allow a confirmed, CSRF-protected cancellation from Operations. Cancellation stops only the selected queued or worker-owned run; it never stops global workers, deletes inventory, or rolls back reconciliation already completed. Already-successful results remain successful, and a cancelled run is labelled accordingly rather than as a success.
+
+## Credential-key rotation and recovery
+
+1. Verify the protected database and encryption-key backups, and pause credential replacement while rotating.
+2. Generate a new independent Fernet key outside the plugin. Add it to the key map under a new identifier while retaining every old identifier still referenced by stored versions. Set the new identifier as active in both web and worker protected configuration.
+3. Restart or reload the web and worker processes so both load exactly the same map and active identifier. Never remove an old key before its versions have been re-encrypted and verified.
+4. Run `python manage.py netbox_sync rotate-credentials` in the NetBox environment. Do not pass secrets on the command line. Check its fixed completion result and then run a disposable managed connection test and synchronization before continuing.
+5. Restart/reload again only if required by the deployment's secret-injection mechanism. After all stored versions and rollback requirements have been verified, remove retired key material through the secret manager as a separate operator-controlled action. Preserve rollback-compatible backups as required by the deployment policy.
+
+If rotation fails, keep the full old-plus-new map and active configuration stable, verify the secret store, and retry after correcting deployment configuration. If a required old key has been lost, restoring its exact backup is the only way to retain existing values; otherwise explicitly replace all required credentials through the superuser credential form. Do not fall back silently to environment credentials.
 
 ## Legacy CLI compatibility and cutover
 

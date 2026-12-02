@@ -1,5 +1,6 @@
 """Run, schedule, or clean up managed synchronization from NetBox."""
-from django.core.management.base import BaseCommand
+from django.core.exceptions import ImproperlyConfigured
+from django.core.management.base import BaseCommand, CommandError
 
 from netbox_sync_plugin.models import SyncState
 from netbox_sync_plugin.services import SyncService
@@ -16,8 +17,19 @@ class Command(BaseCommand):
                          help="Seconds to wait for shared ownership (default: fail immediately)")
         subparsers.add_parser("schedule", help="Install or update the native recurring job")
         subparsers.add_parser("cleanup", help="Apply configured completed-run retention")
+        subparsers.add_parser(
+            "rotate-credentials", help="Re-encrypt stored credentials with the active deployment key")
 
     def handle(self, *args, **options):
+        if options["action"] == "rotate-credentials":
+            from netbox_sync_plugin.credentials import CredentialError, CredentialStore
+            try:
+                rotated = CredentialStore().rotate()
+            except (CredentialError, ImproperlyConfigured):
+                raise CommandError("Credential rotation failed") from None
+            self.stdout.write(self.style.SUCCESS(
+                f"Credential rotation completed ({rotated} versions re-encrypted)"))
+            return
         service = SyncService()
         state = service.get_state()
         if options["action"] == "schedule":

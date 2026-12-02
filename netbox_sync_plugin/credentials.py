@@ -5,7 +5,7 @@ import os
 
 from cryptography.fernet import Fernet, InvalidToken
 from django.core.exceptions import ImproperlyConfigured
-from django.db import transaction
+from django.db import connection, transaction
 from django.utils import timezone
 
 from .config_schema import SECRET_SPECS
@@ -91,7 +91,18 @@ class CredentialStore:
             # The narrow model service permits only encryption-envelope changes
             # during this transaction; logical values and version IDs stay fixed.
             for version, replacement in replacements:
-                version.reencrypt(replacement.key_id, replacement.ciphertext)
+                # SELECT FOR UPDATE prevents replacement on supported databases.
+                # The original envelope predicate also fails closed if a backend
+                # cannot honor that lock or a writer changes the version anyway.
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        f'UPDATE "{version._meta.db_table}" '
+                        'SET "key_id" = %s, "ciphertext" = %s '
+                        'WHERE "id" = %s AND "key_id" = %s AND "ciphertext" = %s',
+                        [replacement.key_id, replacement.ciphertext, version.pk,
+                         version.key_id, version.ciphertext])
+                    if cursor.rowcount != 1:
+                        raise CredentialError("Credential changed during rotation")
             return len(replacements)
 
 
