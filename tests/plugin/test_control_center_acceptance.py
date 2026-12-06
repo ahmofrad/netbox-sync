@@ -140,6 +140,11 @@ def test_control_center_visual_covers_native_pages_states_and_viewports():
     assert 'def wait_for_native_enhancements(' in visual
     assert 'wait_for_native_enhancements(page)' in visual
     assert 'page.locator(f\'label[for="{field_id}"]\').count() >= 1, field_id' not in visual
+    assert 'def assert_plugin_stylesheet_loaded(page):' in visual
+    assert 'link[href*="/static/netbox_sync_plugin/"]' in visual
+    assert 'links.every(link => link.sheet && link.sheet.cssRules.length > 0)' in visual
+    assert 'assert_plugin_stylesheet_loaded(page)' in visual
+    assert 'page.locator("#id_confirm").check()' in visual
 
 
 def test_control_center_acceptance_has_no_destructive_or_production_actions():

@@ -142,10 +142,7 @@ def test_worker_selection_failure_finishes_with_sanitized_outcome(monkeypatch, s
                             "Selected configuration credentials are unavailable.")))
     monkeypatch.setattr(testing, "run_connection_check",
                         lambda *args, **kwargs: pytest.fail("probe must not run"))
-    job_runner = SyncTestJob.__new__(SyncTestJob)
-    job_runner.service = service
-    with pytest.raises(Exception):
-        job_runner.run(connection_test_id=check.pk)
+    service.execute(check)
     check.refresh_from_db()
     assert check.status == "failed"
     assert check.summary == "Connection check could not be completed."

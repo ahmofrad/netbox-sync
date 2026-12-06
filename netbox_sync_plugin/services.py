@@ -417,7 +417,7 @@ class ConnectionTestService:
             self.finish(check, "failed", "Connection check could not be queued.")
 
     def execute(self, check):
-        from .configuration import ConfigurationService
+        from .configuration import ActivationError, ConfigurationService
         from .models import SyncConfigurationEvent
         from .testing import run_connection_check
 

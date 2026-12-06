@@ -154,6 +154,8 @@ def test_import_preview_table_has_responsive_scrolling_container():
     assert ".control-center-preview" in stylesheet
     assert "overflow-x: auto" in stylesheet
     assert "max-width: 100%" in stylesheet
+    assert ".control-center-preview { min-width: 0; max-width: 100%; overflow-x: auto; }" in stylesheet
+    assert "min-width: 0;" in stylesheet.split(".control-center {", 1)[1].split("}", 1)[0]
 
 
 def test_import_preview_and_post_confirmed(admin_client, encryption_keys, monkeypatch):

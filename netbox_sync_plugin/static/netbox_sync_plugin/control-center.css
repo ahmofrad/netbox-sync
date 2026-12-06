@@ -2,6 +2,7 @@
   --control-gap: var(--spacer-3, 1rem);
   display: grid;
   gap: var(--control-gap);
+  min-width: 0;
   max-width: 76rem;
 }
 
@@ -27,7 +28,7 @@
 .control-center-field textarea { width: 100%; }
 .control-center-note,
 .control-center-help { color: var(--text-secondary, #6c757d); }
-.control-center-preview { max-width: 100%; overflow-x: auto; }
+.control-center-preview { min-width: 0; max-width: 100%; overflow-x: auto; }
 .control-center-preview:focus-visible { outline: 3px solid var(--focus-ring-color, #0d6efd); outline-offset: 2px; }
 .control-center-field-error { border-inline-start: 3px solid var(--danger, #dc3545); padding-inline-start: var(--spacer-2, .5rem); }
 
