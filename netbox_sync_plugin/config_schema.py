@@ -277,6 +277,8 @@ def _validate_pairs(value, spec):
     for pair in pairs:
         if not all(pair):
             raise ValueError("Mapping keys and values cannot be blank.")
+        if ":" in pair[0] or any("," in part for part in pair):
+            raise ValueError("Mapping delimiters are not supported in keys or values.")
         key = pair[0].lower()
         if key in keywords:
             raise ValueError("Duplicate mapping keys are not allowed.")

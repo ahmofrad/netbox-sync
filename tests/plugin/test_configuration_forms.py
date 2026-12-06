@@ -161,6 +161,13 @@ def test_templates_render_grouped_fields_without_credential_values():
         {"form": form, "csrf_token": "test-token"})
     assert secret not in rendered and 'type="password"' in rendered
     assert "Configured; leave blank" in rendered
+    assert 'type="checkbox"' in rendered and 'name="confirm"' in rendered
+    assert "I confirm replacement" in rendered
+    from pathlib import Path
+    connection = Path("netbox_sync_plugin/templates/netbox_sync_plugin/connection_tests.html").read_text(
+        encoding="utf-8")
+    assert 'type="checkbox"' in connection and 'name="confirm"' in connection
+    assert "I confirm this read-only check" in connection
 
 
 def test_packaging_covers_native_configuration_templates_and_assets():

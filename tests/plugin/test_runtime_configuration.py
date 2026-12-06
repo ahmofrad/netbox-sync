@@ -48,7 +48,7 @@ def test_environment_translation_legacy_equivalence():
     selected = values(
         BMC_RANGES=None, STORAGE_RANGES=[], SAN_RANGES=["192.0.2.32/29"],
         SITE_KEYWORD_MAP=[["alpha", "Site A:B"]],
-        SITE_IP_MAP=[["192.0.2.0/24", "Site, B"]],
+        SITE_IP_MAP=[["192.0.2.0/24", "Site B"]],
         POWER_DEFAULT_WATTS_JSON={"DL380 Gen10": 600},
         RUCKUS_HA_MAP=[["192.0.2.40", "192.0.2.41", "192.0.2.42"]],
         schedule_enabled=True, include_assetexplorer=False,
@@ -73,11 +73,12 @@ os.environ.pop('NETBOX_SYNC_TESTING', None)
 config = importlib.import_module('netbox_sync.config')
 fields = ('BMC_RANGES','STORAGE_RANGES','SAN_RANGES','RUCKUS_HA_MAP',
           'POWER_WATTS','POWER_SYNC_ENABLED','FORTIWEB_USER','FORTIWEB_PASS',
-          'SITE_KEYWORD_MAP')
-print(json.dumps({name: getattr(config, name) for name in fields}))
+          'SITE_KEYWORD_MAP', 'SITE_IP_MAP')
+print(json.dumps({name: getattr(config, name) for name in fields}, default=str))
 """
     result = subprocess.run([sys.executable, "-c", reader], env={**os.environ, **environment},
-                            capture_output=True, text=True, check=True, timeout=30)
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
     parsed = json.loads(result.stdout[result.stdout.index("{"):])
     assert parsed["BMC_RANGES"] == ["192.0.2.0/27", "198.51.100.0/27"]
     assert parsed["STORAGE_RANGES"] == []
@@ -87,6 +88,8 @@ print(json.dumps({name: getattr(config, name) for name in fields}))
     assert parsed["FORTIWEB_USER"] == secrets["FORTIGATE_USER"]
     assert parsed["FORTIWEB_PASS"] == secrets["FORTIGATE_PASS"]
     assert parsed["SITE_KEYWORD_MAP"] == [["alpha", "Site A:B"]]
+    assert [[str(network), site] for network, site in parsed["SITE_IP_MAP"]] == [
+        ["192.0.2.0/24", "Site B"]]
 
 
 def test_run_selected_revision_ignores_later_edits_and_worker_environment(
@@ -106,6 +109,23 @@ def test_run_selected_revision_ignores_later_edits_and_worker_environment(
     secret = environment["NETBOX_TOKEN"]
     assert sanitize(f"token={secret}") == "token=[redacted]"
     assert secret not in json.dumps(run.credential_versions)
+
+
+def test_unexpected_worker_selection_error_releases_lock(monkeypatch):
+    from types import SimpleNamespace
+
+    run = SyncRun.objects.create(trigger="manual")
+    lock = SimpleNamespace(released=False)
+    lock.release = lambda: setattr(lock, "released", True)
+    service = SyncService()
+    monkeypatch.setattr(service, "acquire_lock", lambda: lock)
+    monkeypatch.setattr(ConfigurationService, "selected_for_run",
+                        lambda self, selected: (_ for _ in ()).throw(RuntimeError("unexpected")))
+    monkeypatch.setattr(service, "run_subprocess",
+                        lambda **kwargs: pytest.fail("child must not start"))
+    with pytest.raises(RuntimeError, match="unexpected"):
+        service.execute(run)
+    assert lock.released is True
 
 
 def test_worker_pins_versions_when_replaced(encryption_keys, monkeypatch):

@@ -14,9 +14,8 @@ admin, _ = User.objects.get_or_create(username=credentials["username"], defaults
 admin.set_password(credentials["password"])
 admin.is_superuser = admin.is_active = True
 admin.save()
-Token.objects.filter(user=admin, key=None, token=os.environ["NETBOX_TOKEN"], version=1).delete()
+Token.objects.filter(user=admin, version=1).delete()
 Token.objects.create(user=admin, key=None, token=os.environ["NETBOX_TOKEN"], version=1, write_enabled=True)
-Token.objects.filter(user=admin, key=None, token=os.environ["MCP_NETBOX_TOKEN"], version=1).delete()
 Token.objects.create(user=admin, key=None, token=os.environ["MCP_NETBOX_TOKEN"], version=1, write_enabled=False)
 
 site, _ = Site.objects.get_or_create(name="Synthetic Acceptance Site", slug="synthetic-acceptance")

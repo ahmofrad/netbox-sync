@@ -40,7 +40,8 @@ class ConfigurationFormView(SuperuserRequiredMixin, FormView):
     success_name = None
 
     def get_revision(self):
-        selected = self.request.POST.get("base_revision_id") if self.request.method == "POST" else None
+        selected = (self.request.POST.get("base_revision_id") if self.request.method == "POST"
+                    else self.request.GET.get("revision"))
         if selected:
             candidate = SyncConfigurationRevision.objects.filter(uuid=selected).first()
             if candidate is not None:

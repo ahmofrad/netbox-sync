@@ -81,5 +81,5 @@ def test_url_names_and_native_menu_entries(users):
     by_link = {item.link: item for item in menu_items}
     for name in PAGE_NAMES:
         item = by_link[NAMESPACE + name]
-        assert "superuser" in item.permissions
+        assert item.staff_only and not item.permissions
     assert by_link[NAMESPACE + "operations"].permissions == ("netbox_sync_plugin.view_syncrun",)

@@ -193,6 +193,45 @@ def test_superseded_revision_requires_new_clone_not_direct_activation():
         service.retry_activation(replacement, None)
 
 
+@pytest.mark.usefixtures("stored_credential")
+def test_retry_activation_locks_credentials_without_nullable_join(monkeypatch):
+    service = ConfigurationService(sync_service=SuccessfulReconciliation())
+    first = activate_initial(service)
+    candidate = service.save(values(schedule_enabled=True), actor=None, base_revision=first)
+    from django.db import transaction
+    from django.db.models.query import QuerySet
+    evaluated = []
+    fetch_all = QuerySet._fetch_all
+
+    original_feature = connection.features.has_select_for_update
+
+    def locking_feature(_compiler):
+        return original_feature
+
+    monkeypatch.setattr(type(connection.features), "has_select_for_update",
+                        property(locking_feature))
+
+    def observe_query(queryset):
+        evaluated.append(queryset.query)
+        # Compile the production query as PostgreSQL does, but execute on SQLite.
+        monkeypatch.setattr(type(connection.features), "has_select_for_update",
+                            property(lambda _compiler: False))
+        try:
+            return fetch_all(queryset)
+        finally:
+            monkeypatch.setattr(type(connection.features), "has_select_for_update",
+                                property(locking_feature))
+
+    monkeypatch.setattr(QuerySet, "_fetch_all", observe_query)
+    with transaction.atomic():
+        activation = service.retry_activation(candidate, actor=None)
+        assert activation.revision == candidate
+        locked = [query.sql_with_params()[0] for query in evaluated if query.select_for_update]
+    assert locked
+    assert all('LEFT OUTER JOIN "netbox_sync_plugin_synccredentialversion"' not in sql
+               for sql in locked)
+
+
 def test_activation_job_executes_worker_and_persists_success(stored_credential):
     from netbox_sync_plugin.jobs import SyncActivationJob
     revision = ConfigurationService().save(values(), actor=None, base_revision=None)
@@ -206,6 +245,19 @@ def test_activation_job_executes_worker_and_persists_success(stored_credential):
     activation.refresh_from_db()
     assert revision.status == "active" and activation.status == "succeeded"
     assert reconciler.calls == 1
+
+
+def test_activation_queue_uses_job_enabled_sync_state(stored_credential, monkeypatch):
+    from netbox_sync_plugin.configuration import queue_activation
+    from netbox_sync_plugin.jobs import SyncActivationJob
+    revision = ConfigurationService().save(values(), actor=None, base_revision=None)
+    activation = revision.activations.get()
+    calls = []
+    monkeypatch.setattr(SyncActivationJob, "enqueue", raising=False, value=classmethod(
+        lambda cls, **kwargs: calls.append(kwargs) or None))
+    queue_activation(activation.pk)
+    assert calls[0]["instance"] == SyncState.objects.get(key="default")
+    assert calls[0]["activation_id"] == activation.pk
 
 
 def test_queue_failure_marks_activation_and_revision_failed(stored_credential, monkeypatch):

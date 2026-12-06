@@ -249,8 +249,12 @@ class SyncService:
         try:
             environment, redact = ConfigurationService(worker=True).selected_for_run(run)
         except ActivationError as exc:
+            lock.release()
             run.finish("failed", str(exc))
             return WorkerResult("failed", False, summary=str(exc))
+        except Exception:
+            lock.release()
+            raise
         result = self.run_subprocess(lock=lock, run_id=run.pk,
                                      log_callback=self._job_logger(run.job, redact=redact),
                                      heartbeat_callback=self.heartbeat,
@@ -405,7 +409,7 @@ class ConnectionTestService:
         check = SyncConnectionTest.objects.get(pk=check_id)
         try:
             job = self._job_runner().enqueue(
-                instance=check, user=requester, queue_name=QUEUE_NAME,
+                instance=self.sync_service.get_state(), user=requester, queue_name=QUEUE_NAME,
                 job_timeout=60, connection_test_id=check.pk)
             check.job = job
             check.save(update_fields=("job",))
@@ -430,10 +434,16 @@ class ConnectionTestService:
             SyncConfigurationEvent.objects.create(
                 revision_id=check.revision_id, actor_id=check.requester_id,
                 kind="test", message="Connection test running")
+            from django.core.exceptions import ImproperlyConfigured
+            from .credentials import CredentialError
             try:
-                environment, redact = ConfigurationService(worker=True).selected_for_run(check)
-                outcome = run_connection_check(
-                    check.target, list(check.addresses), environment, timeout=5)
+                try:
+                    environment, redact = ConfigurationService(worker=True).selected_for_run(check)
+                    outcome = run_connection_check(
+                        check.target, list(check.addresses), environment, timeout=5)
+                except (ActivationError, CredentialError, ImproperlyConfigured):
+                    self.finish(check, "failed", "Connection check could not be completed.")
+                    return
             except Exception:
                 self.finish(check, "failed", "Connection check could not be completed.")
                 raise

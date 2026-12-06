@@ -26,7 +26,10 @@
         <p id="{{ form.address.id_for_label }}-help" class="control-center-help">{{ form.address.help_text }}</p>
         {{ form.address.errors }}
       </div>
-      <label><input type="hidden" name="confirm" value="yes">I confirm this worker connection test.</label>
+      <div class="form-check">
+        <input class="form-check-input" type="checkbox" name="confirm" value="yes" id="id_confirm" required>
+        <label class="form-check-label" for="id_confirm">I confirm this read-only check against the selected saved endpoint.</label>
+      </div>
       <button type="submit" class="btn btn-primary">Queue connection test</button>
     </fieldset>
   </form>

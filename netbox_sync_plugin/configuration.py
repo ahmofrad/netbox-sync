@@ -60,7 +60,7 @@ def queue_activation(activation_id):
     try:
         from .jobs import SyncActivationJob
         job = SyncActivationJob.enqueue(
-            instance=activation, queue_name=QUEUE_NAME, job_timeout=300,
+            instance=SyncService.get_state(), queue_name=QUEUE_NAME, job_timeout=300,
             activation_id=activation.pk)
         activation.job = job
         activation.save(update_fields=("job",))
@@ -124,8 +124,10 @@ class ConfigurationService:
         try:
             with transaction.atomic():
                 relation = "revision" if is_test else "configuration_revision"
+                # Lock only the run/check row. PostgreSQL rejects FOR UPDATE on
+                # the nullable side of the outer join these relations require.
                 selected = ((SyncConnectionTest if is_test else SyncRun).objects
-                            .select_for_update().select_related(relation).get(pk=run.pk))
+                            .select_for_update().get(pk=run.pk))
                 revision = getattr(selected, relation)
                 if revision is None or (imported_revision and
                                         revision.uuid != selected_revision.uuid):
@@ -239,8 +241,8 @@ class ConfigurationService:
             raise ValidationError("This revision does not require activation.")
         with transaction.atomic():
             expected = set(revision.credential_versions.values_list("uuid", flat=True))
-            actual = {credential.current_version.uuid for credential in SyncCredential.objects.select_for_update().filter(
-                name__in=revision.credential_names).select_related("current_version")}
+            actual = {credential.current_version.uuid for credential in SyncCredential.objects.filter(
+                name__in=revision.credential_names).select_for_update().prefetch_related("current_version")}
             if not expected.issubset(actual):
                 raise ValidationError("Referenced credentials have changed; save a new revision.")
             activation = self._request_activation(revision, actor)

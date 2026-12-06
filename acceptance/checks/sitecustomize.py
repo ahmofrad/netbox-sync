@@ -17,6 +17,53 @@ if method_log:
     Session.request = observed_request
 
 if os.getenv("NETBOX_SYNC_ACCEPTANCE_FIXTURES") == "1":
+    def install_activation_fixture():
+        from netbox_sync_plugin.services import SyncService
+        original_reconcile = SyncService.reconcile_schedule
+
+        def fixture_reconcile(self, state):
+            from pathlib import Path
+            marker = Path("/opt/netbox-sync-control/fail-activation")
+            if marker.exists():
+                state.last_enqueue_error = "Scheduling failed"
+                state.save(update_fields=("last_enqueue_error",))
+                return None
+            return original_reconcile(self, state)
+
+        SyncService.reconcile_schedule = fixture_reconcile
+
+    def install_connection_test_fixture():
+        """Stub the NetBox self-probe inside the disposable worker.
+
+        The synthetic token is not a real NetBox API token. The AssetExplorer
+        probe reaches a real fixture HTTP server; the NetBox probe cannot reach
+        its own API without a valid superuser token, so we replace only that
+        branch with a deterministic success response.
+        """
+        from netbox_sync_plugin import testing
+        original_api_check = testing._api_check
+
+        def fixture_api_check(target, environ, timeout):
+            if target == "netbox":
+                if not environ.get("NETBOX_URL") or not environ.get("NETBOX_TOKEN"):
+                    raise testing.UnsupportedCheck
+                return  # Simulated success; no real HTTP call.
+            return original_api_check(target, environ, timeout)
+
+        testing._api_check = fixture_api_check
+
+    # RQ calls this inside the work horse after Django initialization. Installing
+    # at that boundary avoids early sitecustomize imports and parent-only patches.
+    from rq.worker import Worker
+    original_perform_job = Worker.perform_job
+
+    def perform_job_with_fixtures(self, job, queue):
+        install_activation_fixture()
+        install_connection_test_fixture()
+        return original_perform_job(self, job, queue)
+
+    Worker.perform_job = perform_job_with_fixtures
+
     def fixture_pipeline(*, include_assetexplorer=True, reporter=None, logger=None):
         from netbox_sync.pipeline import PipelineResult
         result = PipelineResult(main_succeeded=True, succeeded=True)
@@ -33,7 +80,12 @@ if os.getenv("NETBOX_SYNC_ACCEPTANCE_FIXTURES") == "1":
         with open("/tmp/netbox-sync-acceptance-child.marker", "w", encoding="utf-8") as marker:
             marker.write(str(os.getpid()))
         try:
-            time.sleep(float(os.getenv("NETBOX_SYNC_ACCEPTANCE_DELAY", "0")))
+            delay = os.getenv("NETBOX_SYNC_ACCEPTANCE_DELAY", "0")
+            marker = "/opt/netbox-sync-control/delay.txt"
+            if os.path.exists(marker):
+                with open(marker, encoding="ascii") as selected:
+                    delay = selected.read()
+            time.sleep(float(delay))
         except KeyboardInterrupt:
             if child is not None:
                 child.wait(timeout=5)

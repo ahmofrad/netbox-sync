@@ -59,6 +59,8 @@ def test_test_is_worker_only_bounded_and_sanitized(monkeypatch, stored_credentia
     assert check.status == "queued"
     assert QueueRunner.calls[0]["job_timeout"] == 60
     assert QueueRunner.calls[0]["connection_test_id"] == check.pk
+    from netbox_sync_plugin.models import SyncState
+    assert QueueRunner.calls[0]["instance"] == SyncState.objects.get(key="default")
     assert check.credential_versions == {
         name: str(version.uuid) for name, version in (
             (version.credential.name, version)
@@ -148,6 +150,33 @@ def test_worker_selection_failure_finishes_with_sanitized_outcome(monkeypatch, s
     assert check.status == "failed"
     assert check.summary == "Connection check could not be completed."
     assert check.finished_at is not None and lock.released
+
+
+def test_missing_key_initialization_finishes_connection_check(
+        monkeypatch, stored_credential):
+    from netbox_sync_plugin import testing
+    from netbox_sync_plugin.configuration import ConfigurationService
+    from netbox_sync_plugin.jobs import SyncTestJob
+    from netbox_sync_plugin.services import ConnectionTestService
+
+    activate_initial()
+    check = ConnectionTestService(job_runner=QueueRunner).enqueue("netbox", [], None, True)
+    monkeypatch.delenv("NETBOX_SYNC_ENCRYPTION_KEYS", raising=False)
+    monkeypatch.setattr(testing, "run_connection_check",
+                        lambda *args, **kwargs: pytest.fail("probe must not run"))
+    job_runner = SyncTestJob.__new__(SyncTestJob)
+    service = ConnectionTestService(job_runner=QueueRunner)
+    lock = SimpleNamespace(released=False)
+    lock.release = lambda: setattr(lock, "released", True)
+    monkeypatch.setattr(service.sync_service, "acquire_lock", lambda: lock)
+    job_runner.service = service
+    with pytest.raises(Exception):
+        job_runner.run(connection_test_id=check.pk)
+    check.refresh_from_db()
+    assert check.status == "failed"
+    assert check.summary == "Connection check could not be completed."
+    assert check.finished_at is not None
+    assert lock.released
 
 
 def test_queue_failure_and_active_run_rejection(monkeypatch, stored_credential):

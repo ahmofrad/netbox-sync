@@ -1,5 +1,6 @@
 """Native superuser views, CSRF, credential writes and redacted history."""
 import json
+from pathlib import Path
 import uuid
 
 import pytest
@@ -21,6 +22,7 @@ from tests.plugin.test_configuration import (
 
 
 pytestmark = pytest.mark.usefixtures("configuration_tables", "native_urlconf", "session_table")
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def url(name, revision_uuid=None):
@@ -140,6 +142,18 @@ def test_credentials_post_blank_retains_and_new_value_creates_version(admin_clie
     assert SyncConfigurationRevision.objects.count() == 0
     response = post(admin_client, target, {"NETBOX_TOKEN": uuid.uuid4().hex, "confirm": "no"})
     assert response.status_code == 200 and SyncCredentialVersion.objects.count() == 1
+
+
+def test_import_preview_table_has_responsive_scrolling_container():
+    template = (ROOT / "netbox_sync_plugin" / "templates" / "netbox_sync_plugin" /
+                "configuration_confirm.html").read_text(encoding="utf-8")
+    stylesheet = (ROOT / "netbox_sync_plugin" / "static" / "netbox_sync_plugin" /
+                  "control-center.css").read_text(encoding="utf-8")
+    assert '<div class="control-center-preview" role="region" tabindex="0"' in template
+    assert 'aria-label="Configuration preview"' in template
+    assert ".control-center-preview" in stylesheet
+    assert "overflow-x: auto" in stylesheet
+    assert "max-width: 100%" in stylesheet
 
 
 def test_import_preview_and_post_confirmed(admin_client, encryption_keys, monkeypatch):
