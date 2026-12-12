@@ -45,6 +45,25 @@ def test_failure_recording_is_thread_safe_and_bounded():
     }]
 
 
+def test_legacy_failure_storage_updates_the_reporter_once(monkeypatch):
+    reporter = report.RunReporter()
+    monkeypatch.setattr(report, "_current_reporter", reporter)
+    monkeypatch.setattr(report, "_failures", [])
+    monkeypatch.setattr(report, "_legacy_failures", None)
+    report.record_processing_failure("servers", "192.0.2.1", "write failed")
+    report.record_probe_failure("servers", "192.0.2.2", "unreachable", "port closed")
+    snapshot = reporter.snapshot()
+    assert snapshot["counters"]["failed"] == 2
+    assert sorted(issue["occurrences"] for issue in snapshot["issues"]) == [1, 1]
+
+
+def test_finish_active_families_marks_interrupted_work_failed():
+    reporter = report.RunReporter()
+    reporter.start_family("servers")
+    reporter.finish_active_families()
+    assert reporter.snapshot()["families"]["servers"]["status"] == "failed"
+
+
 def test_reporter_clears_between_runs_and_sanitizes_text():
     reporter = report.RunReporter(max_message_length=100)
     reporter.record_processing_failure(
@@ -59,6 +78,21 @@ def test_reporter_clears_between_runs_and_sanitizes_text():
     reporter.clear()
     assert reporter.snapshot()["counters"]["failed"] == 0
     assert reporter.snapshot()["issues"] == []
+
+
+def test_sanitize_text_redacts_every_configured_secret(monkeypatch):
+    monkeypatch.setenv("FORTIGATE_PASS", "device-pass-canary-123")
+    monkeypatch.setenv("AE_API_KEY", "ae-key-canary-123456")
+    clean = report.sanitize_text(
+        "login failed device-pass-canary-123 and ae-key-canary-123456")
+    assert "canary" not in clean
+    assert clean.count("[redacted]") == 2
+    assert report.sanitize_text("plain message") == "plain message"
+
+
+def test_sanitize_text_keeps_short_values(monkeypatch):
+    monkeypatch.setenv("STORAGE_PASS", "abc")
+    assert report.sanitize_text("state abc is fine") == "state abc is fine"
 
 
 def test_family_failure_recording_precedes_loop_continuation():

@@ -6,7 +6,7 @@
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![NetBox](https://img.shields.io/badge/netbox-4.x-blueviolet)
-![Device families](https://img.shields.io/badge/device%20families-10%2BME-orange)
+![Device families](https://img.shields.io/badge/device%20families-12%2BME-orange)
 
 Servers · Storage · SAN & LAN switches · Firewalls · Wireless · NVRs · Cameras · ManageEngine AssetExplorer inventory enrichment — devices, interfaces, VLANs, IPAM, cables, and hardware inventory.
 
@@ -39,7 +39,7 @@ Point the tool at your IP ranges (CIDR notation) and it identifies every device 
 
 | | |
 |---|---|
-| 🔌 **Ten live device families** | Native protocols: Redfish, XML API, SSH CLI, REST, digest ISAPI/CGI/LAPI |
+| 🔌 **Twelve live device families** | Native protocols: Redfish, XML API, SSH CLI, REST, digest ISAPI/CGI/LAPI |
 | 🧩 **Component-level inventory** | CPUs, RAM, supported disks, PSUs, NICs, HBAs, SFPs, and FC ports |
 | 🏢 **ManageEngine Integration** | Asset Tag sync on serial match; imports offline & warehouse inventory |
 | 🕸️ **Topology-aware** | CDP/LLDP inter-switch cables, camera↔switch cables from MAC tables, broadcast-domain VLAN groups |
@@ -84,6 +84,7 @@ Every family is **opt-in**: set its `*_RANGES` in `.env`; leave empty to disable
 | 🌐 **LAN switches** | Cisco Catalyst (IOS / IOS-XE) | SSH via netmiko | `show version`, `show inventory`, `show interfaces status`, `show vlan brief`, `show interfaces trunk`, `show cdp/lldp neighbors detail`, `show mac address-table`, `show ip interface brief`, `show vtp status` |
 | 🔥 **Firewalls** | FortiGate (FortiOS 6/7) | REST session + SSH extras | `POST /logincheck`, `/monitor/system/*`, `/cmdb/system/interface`, HA monitors, VIPs/IP pools; SSH: `diagnose lldp neighbor-summary`, `diagnose sys transceiver list` |
 | 🛡️ **WAFs** | FortiWeb 1000E/1000F (7.2+) | HTTPS header-token API | `Authorization: base64({"username","password","vdom"})`; `/api/v2.0/system/status.systemstatus`, `status.systemresource`, `/cmdb/system/interface` |
+| 🧱 **Firewalls (FTD)** | Cisco FTD managed by FMC | REST API with token auth | `POST /api/fmc_platform/v1/auth/generatetoken`; `/api/fmc_config/v1/domain/<uuid>/devices/devicerecords` |
 | 📡 **Wireless (Ruckus)** | ZoneDirector ZD1200-class | SSH interactive shell | `show sysinfo`, `show ap all`, `show ap <mac>` (AP serials), `show wlan all` |
 | 📶 **Wireless (Ubiquiti)** | UniFi OS consoles (UDM/CloudKey/Server) | HTTPS session API | `POST /api/login`, `/api/self/sites`, per-site `stat/device`, `rest/wlanconf`, `rest/networkconf` |
 | 🎥 **NVRs (Hikvision)** | DS-96xx/77xx NVRs | HTTP digest (ISAPI) | `/ISAPI/System/deviceInfo`, `ContentMgmt/InputProxy/channels(+status)`, per-channel proxied `deviceInfo` |
@@ -124,7 +125,7 @@ ManageEngine AssetExplorer (`sync_assetexplorer.py`) runs as a secondary data so
 
 ### Custom fields
 
-All 76 `*_ip` / `*_enabled` / `ae_*` / model / firmware / count fields are **auto-created at sync start** (`dcim.device`, `ui_visible=if-set`) and normalized at the end of every run.
+All 93 `*_ip` / `*_enabled` / `ae_*` / model / firmware / count fields are **auto-created at sync start** (`dcim.device`, `ui_visible=if-set`) and normalized at the end of every run.
 
 ---
 
@@ -149,13 +150,14 @@ cp .env.example .env     # fill in your values
 | Variable | Required | Default | Purpose |
 |---|---|---|---|
 | `NETBOX_URL` / `NETBOX_TOKEN` | ✅ | — | NetBox API endpoint and token |
-| `NETBOX_VERIFY_TLS` | ❌ | `true` | Set `false` for self-signed NetBox certs |
+| `NETBOX_VERIFY_TLS` | ❌ | `false` | Set `true` when NetBox has a trusted certificate |
 | **Live Discovery** | | | |
-| `REDFISH_USER` / `REDFISH_PASS` | ✅ | — | iLO credentials |
-| `STORAGE_USER` / `STORAGE_PASS` | ✅ | — | MSA credentials |
-| `SWITCH_USER` / `SWITCH_PASS` | ✅ | — | Brocade SSH |
+| `REDFISH_USER` / `REDFISH_PASS` | when ranged | — | iLO credentials |
+| `STORAGE_USER` / `STORAGE_PASS` | when ranged | — | MSA credentials |
+| `SWITCH_USER` / `SWITCH_PASS` | when ranged | — | Brocade SSH |
 | `CISCO_USER` / `CISCO_PASS` | when ranged | — | SSH credentials |
 | `FORTIGATE_USER` / `FORTIGATE_PASS` | when ranged | — | FortiGate admin |
+| `FMC_USER` / `FMC_PASS` | when ranged | — | Cisco FMC admin (FTD import) |
 | `RUCKUS_USER` / `RUCKUS_PASS` | when ranged | — | Ruckus SSH |
 | `UNIFI_USER` / `UNIFI_PASS` | when ranged | — | UniFi local admin |
 | `HIKVISION_USER` / `HIKVISION_PASS` | when ranged | — | Hikvision ISAPI digest |
@@ -165,7 +167,8 @@ cp .env.example .env     # fill in your values
 | `AE_URL` | when using ME | — | e.g. `https://172.31.5.155` |
 | `AE_API_KEY` | when using ME | — | Technician API key |
 | **Scan ranges (core)** | | | |
-| `BMC_RANGES` / `STORAGE_RANGES` / `SAN_RANGES` | ✅ | — | CIDR networks |
+| `BMC_RANGES` / `STORAGE_RANGES` / `SAN_RANGES` | ❌ | *(off)* | CIDR networks; a run with no range at all fails at startup |
+| `FMC_RANGES` | ❌ | *(off)* | FMC appliance IPs; their managed FTDs are imported |
 | `CISCO_RANGES` / `FORTIGATE_RANGES` / `RUCKUS_RANGES` / `UNIFI_RANGES` | ❌ | *(off)* | CIDR networks |
 | `HIKVISION_RANGES` / `DAHUA_RANGES` / `UNV_RANGES` | ❌ | *(off)* | CIDR networks |
 
@@ -196,10 +199,10 @@ Schedule it in cron:
 
 ```cron
 # Run daily pipeline at midnight
-0 0 * * * /home/sina/netbox-redfish/run_daily_sync.sh
+0 0 * * * /opt/netbox-sync/run_daily_sync.sh
 
 # Rotate logs older than 30 days
-0 1 * * * find /home/sina/netbox-redfish/logs -name "*.log" -mtime +30 -delete
+0 1 * * * find /opt/netbox-sync/logs -name "*.log" -mtime +30 -delete
 ```
 
 ---
@@ -219,6 +222,8 @@ The hermetic suite covers synchronization against in-memory fakes, plugin histor
 
 - **Source of truth separation**: Live automation data is never overwritten by ManageEngine.
 - **Never deletes devices**: Offline devices are marked offline / inventory, never deleted.
+- **One miss is never enough**: Every family, cameras included, needs `OFFLINE_THRESHOLD` consecutive misses before it is marked offline. A single failed NVR collection cannot offline its camera set.
+- **No built-in scan targets**: Unset ranges disable a family. The tool never falls back to documentation IP addresses, and a run with no range at all stops at startup.
 - **Never touches manual data**: Only objects managed by the sync markers are updated.
 - **Strict idempotency**: Repeated runs perform zero unnecessary writes and produce zero duplicates.
 - **Collision & stale serial protection**: Ambiguous matches or cross-named serials fall back to safe name matching with clear warnings.
@@ -304,7 +309,7 @@ flowchart TD
 - **فایروال‌های FortiGate**: استخراج اینترفیس‌ها، VLANها، وضعیت کلاستر HA، نگاشت‌های NAT (شامل VIP و IP Pool) و سرویس‌های پورت فوروارد.
 - **کنترلرها و اکسس‌پوینت‌های Ruckus**: استخراج مشخصات ZoneDirector، ثبت اکسس‌پوینت‌ها با شناسه MAC و استخراج سریال فیزیکی هر AP از طریق دستور اختصاصی `show ap <mac>`.
 - **کنسول‌ها و اکسس‌پوینت‌های UniFi**: اتصال به API و استخراج مشخصات APها و تولید سریال نامبر استاندارد بر پایه MAC آدرس (بدون دونقطه) جهت انطباق با ManageEngine.
-- **دستگاه‌های NVR و دوربین‌ها (Hikvision، Dahua، Uniview)**: کشف NVRها، ثبت دوربین‌های متصل به همراه MAC و کانال، کابل‌کشی خودکار دوربین به پورت سوییچ از روی جدول MAC، و کشف دیسک‌های فیزیکی نصب‌شده روی NVR به عنوان Inventory Item.
+- **دستگاه‌های NVR و دوربین‌ها (Hikvision، Dahua، Uniview)**: کشف NVRها، ثبت دوربین‌های متصل به همراه MAC و کانال، و کابل‌کشی خودکار دوربین به پورت سوییچ از روی جدول MAC. اسکن دیسک روی NVR انجام نمی‌شود.
 
 ### ۲. مرحله دوم: غنی‌سازی اطلاعات از ManageEngine AssetExplorer (`sync_assetexplorer.py`)
 این بخش به عنوان منبع تکمیلی اموال و تجهیزات انبار عمل می‌کند:
@@ -339,7 +344,7 @@ flowchart TD
 
 ```bash
 # رفتن به دایرکتوری پروژه و فعال‌سازی محیط مجازی
-cd /home/sina/netbox-redfish
+cd /opt/netbox-sync
 source .venv/bin/activate
 
 # اجرای مرحله اسکن زنده به تنهایی:
@@ -362,10 +367,10 @@ crontab -e
 خطوط زیر را در انتهای آن درج و ذخیره نمایید:
 ```cron
 # اجرای خودکار خط لوله نت‌باکس در ساعت ۰۰:۰۰ بامداد هر شب
-0 0 * * * /home/sina/netbox-redfish/run_daily_sync.sh
+0 0 * * * /opt/netbox-sync/run_daily_sync.sh
 
 # پاکسازی خودکار فایل‌های لاگ قدیمی‌تر از ۳۰ روز
-0 1 * * * find /home/sina/netbox-redfish/logs -name "*.log" -mtime +30 -delete
+0 1 * * * find /opt/netbox-sync/logs -name "*.log" -mtime +30 -delete
 ```
 
 ### ۳. بررسی سلامت و مشاهده نتایج اجرا
@@ -374,17 +379,17 @@ crontab -e
 
 ```bash
 # مشاهده گزارش نهایی اسکن زنده (تعداد دستگاه‌های شناسایی‌شده و دلایل خطای احتمالی):
-grep -A 25 "SCAN SUMMARY" /home/sina/netbox-redfish/logs/main-$(date +%F).log
+grep -A 25 "SCAN SUMMARY" /opt/netbox-sync/logs/main-$(date +%F).log
 
 # مشاهده گزارش نهایی غنی‌سازی ManageEngine (تعداد تگ‌های ست‌شده و خطاهای تطبیق):
-grep -A 20 "AE SYNC SUMMARY" /home/sina/netbox-redfish/logs/ae-$(date +%F).log
+grep -A 20 "AE SYNC SUMMARY" /opt/netbox-sync/logs/ae-$(date +%F).log
 ```
 
 ---
 
 ## 🧪 آزمون‌های خودکار و تضمین کیفیت (Unit Tests)
 
-این پروژه دارای **۲۸۸ تست واحد کاملاً آفلاین** است که عملکرد کلیه پارسرها، سشن‌های اختصاصی، مدیریت کابل‌ها، استخراج سریال‌ها و انطباق بدون شبکه را در برابر مدل‌های شبیه‌سازی‌شده نت‌باکس اعتبارسنجی می‌کند:
+این پروژه دارای **۵۴۱ تست واحد کاملاً آفلاین** است که عملکرد کلیه پارسرها، سشن‌های اختصاصی، مدیریت کابل‌ها، استخراج سریال‌ها و انطباق بدون شبکه را در برابر مدل‌های شبیه‌سازی‌شده نت‌باکس اعتبارسنجی می‌کند:
 
 ```bash
 python -m pytest tests/

@@ -48,20 +48,22 @@ _LEGACY_FAMILY_LABELS = {
 
 
 def sanitize_text(value, limit=500, secrets=()):
-    """Redact credential-shaped input and bound persisted/logged free text."""
+    """Redact credential-shaped input and bound persisted/logged free text.
+
+    ``secrets`` names extra exact values to redact (for example managed
+    credentials that live in the database, not the process environment).
+    """
     import re
-    import os
 
     text = str(value or "")
     text = re.sub(r"(?i)(authorization\s*:\s*(?:token|bearer|basic)\s+)\S+", r"\1[redacted]", text)
     text = re.sub(r"(?i)\b(token|password|passwd|secret|api[_-]?key)(\s*[:=]\s*)([^\s,;]+)", r"\1\2[redacted]", text)
     text = re.sub(r"(?i)(https?://)([^\s/@:]+):([^\s/@]+)@", r"\1[redacted]@", text)
     text = re.sub(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+", "bearer [redacted]", text)
-    known_secrets = list(secrets) + [os.getenv(name) for name in
-                                    ("NETBOX_TOKEN", "MCP_NETBOX_TOKEN", "AE_API_KEY")]
-    for secret in known_secrets:
-        if secret and len(secret) >= 8 and secret not in {"dummy-token", "unit-test-token"}:
-            text = text.replace(str(secret), "[redacted]")
+    text = re.sub(r"(?i)((?:x-auth-token|x-api-key|api-key|cookie)\s*:\s*)\S+", r"\1[redacted]", text)
+    from netbox_sync.config import secret_values
+    for secret in list(secrets) + list(secret_values()):
+        text = text.replace(secret, "[redacted]")
     return text[: max(1, int(limit))]
 
 
@@ -153,7 +155,9 @@ class RunReporter:
         for family, value in families:
             failed = value["counters"]["failed"] or any(
                 issue[0] == family for issue in self._failures)
-            self.finish_family(family, "failed" if not failed else None)
+            # The run stopped before these families finished, so they are
+            # failed; finish_family() keeps "partial" when work already landed.
+            self.finish_family(family, None if failed else "failed")
 
     def clear(self):
         with self._lock:
@@ -288,7 +292,8 @@ def record_probe_failure(family, ip, category, reason):
             _failures.append((family, ip, category, sanitize_text(reason)))
     else:
         _legacy_failures = None
-        _current_reporter.record_probe_failure(family, ip, category, reason)
+    # The structured reporter is always updated exactly once.
+    get_reporter().record_probe_failure(family, ip, category, reason)
 
 
 def record_processing_failure(family, ip, reason):
@@ -299,11 +304,10 @@ def record_processing_failure(family, ip, reason):
             if not any(f[0] == family and f[1] == ip and f[2] == "no data"
                        for f in _failures):
                 _failures.append((family, ip, "no data", sanitize_text(reason)))
-        _current_reporter.record_processing_failure(family, ip, reason)
-        get_reporter().record_processing_failure(family, ip, reason)
     else:
         _legacy_failures = None
-        get_reporter().record_processing_failure(family, ip, reason)
+    # The structured reporter is always updated exactly once.
+    get_reporter().record_processing_failure(family, ip, reason)
 
 
 def clear():

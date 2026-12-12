@@ -234,8 +234,9 @@ def test_process_nvrs_sweep_keeps_camera_when_channel_still_reported(monkeypatch
     assert offlined == []
 
 
-def test_process_nvrs_sweep_offlines_truly_missing_camera(monkeypatch):
-    """Serial not reported AND channel not listed -> offline."""
+def test_process_nvrs_sweep_offlines_missing_camera_after_threshold(monkeypatch):
+    """Serial not reported AND channel not listed -> offline only after
+    OFFLINE_THRESHOLD consecutive misses, like every other family."""
     existing = FakeRecord(5, name="C9", serial="",
                           custom_fields={"cam_nvr": "NVR1", "cam_enabled": True,
                                          "cam_serial": "S9", "cam_channel": 9})
@@ -252,7 +253,37 @@ def test_process_nvrs_sweep_offlines_truly_missing_camera(monkeypatch):
     api.dcim.inventory_items = FakeEndpoint([])   # no pre-existing HDDs
     sync_mod.process_nvrs([{"ip": "10.0.0.9"}], lambda ip: data,
                           lambda probe: 7, "Test", {}, {}, api)
+    assert offlined == []
+    assert existing.custom_fields["scan_misses"] == 1
+    sync_mod.process_nvrs([{"ip": "10.0.0.9"}], lambda ip: data,
+                          lambda probe: 7, "Test", {}, {}, api)
     assert offlined == [(5, "C9")]
+
+
+
+def test_unreachable_nvr_camera_misses_also_respect_threshold(monkeypatch):
+    """One failed NVR collect must not offline its whole camera set."""
+    existing = FakeRecord(6, name="C6", serial="",
+                          custom_fields={"cam_nvr": "NVR1", "cam_enabled": True,
+                                         "cam_serial": "S6", "cam_channel": 6})
+    api = _fake_api(devices=FakeEndpoint([existing]))
+    offlined = []
+    monkeypatch.setattr(sync_mod, "mark_camera_offline",
+                        lambda i, n: offlined.append((i, n)))
+    monkeypatch.setattr(sync_mod, "ensure_hikvision_device", lambda probe: 7)
+    monkeypatch.setattr(sync_mod, "ensure_primary_ip", lambda *a, **k: None)
+
+    def broken(ip):
+        raise RuntimeError("collection failed")
+
+    probe = {"ip": "10.0.0.10", "hostname": "NVR1"}
+    sync_mod.process_nvrs([probe], broken,
+                          lambda hp: 7, "Hikvision", {}, {}, api)
+    assert offlined == []
+    assert existing.custom_fields["scan_misses"] == 1
+    sync_mod.process_nvrs([probe], broken,
+                          lambda hp: 7, "Hikvision", {}, {}, api)
+    assert offlined == [(6, "C6")]
 
 # ── NVR-name uniqueness / collect retry / dahua tolerance ───────────────────
 

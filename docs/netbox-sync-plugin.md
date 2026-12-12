@@ -179,3 +179,14 @@ All seven checks above passed against the disposable NetBox 4.5.1 stack with syn
 Seven Operations scenarios passed at 1440 px and 390 px: populated, failed, empty/error, unavailable health, queued, running, and stale heartbeat. All 14 captures had no horizontal overflow or browser errors, used the local sage-gray stylesheet, and matched their state-specific banners and chart assertions. The 14 screenshots were visually inspected; transient response JSON was removed after capture. Generated credentials were absent from retained text artifacts and the built wheel/sdist.
 
 The full suite passed with **516 tests passed, 1 skipped**. `compileall`, wheel/sdist construction, required package-data checks, and `git diff --check` passed. Sanitized local evidence is under Git-ignored `acceptance/results/`; its PowerShell UTF-16 `visual.json` log and build logs are not machine-readable acceptance summaries. Production deployment remains blocked pending separate approval, a backup, and a rollback plan.
+
+
+## Startup safety and redaction
+
+Standalone `.env` runs fail fast at startup when no scan range is set, when a
+range is not a valid CIDR, or when a ranged family lacks its credentials. A
+disabled family needs no credentials. Redaction covers every non-placeholder
+secret value found in the process environment (names ending `_PASS`,
+`_PASSWORD`, `_TOKEN`, `_API_KEY`, `_SECRET` or `_KEY`), plus explicit managed
+secrets passed by the worker. Standalone ranges default to empty: a missing
+range never falls back to documentation addresses.

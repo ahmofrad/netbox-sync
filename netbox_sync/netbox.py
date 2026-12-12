@@ -162,7 +162,14 @@ _DEVICE_TYPE_CACHE = {}
 def _get_or_create(endpoint, lookup, create):
     obj = endpoint.get(**lookup)
     if obj: return obj.id
-    return endpoint.create(create).id
+    try:
+        return endpoint.create(create).id
+    except Exception:
+        # Another worker may have created the same unique object between the
+        # lookup and the write. Reuse it; re-raise when it still is absent.
+        obj = endpoint.get(**lookup)
+        if obj: return obj.id
+        raise
 
 def _safe_slug(name):
     """slugify() drops all non-ASCII chars — a Persian/Arabic name yields an
@@ -1401,8 +1408,9 @@ def ensure_ruckus_device(probe, role, vip):
 
 # ── Consecutive-failure tracking (prevents flapping) ─────────────────────────
 # A device must fail to appear in the scan for OFFLINE_THRESHOLD consecutive
-# runs before being marked offline. The counter persists across scheduled runs
-# in process memory and resets to 0 the moment the device is seen again.
+# runs before being marked offline. The counter persists in the device's
+# scan_misses custom field and resets to 0 the moment the device is seen again.
+# _scan_fail_counts is only the legacy fallback for callers without a device.
 _scan_fail_counts = {}   # {ip: consecutive_miss_count}
 
 def _persist_scan_misses(device, misses, endpoint=None):
@@ -1434,6 +1442,29 @@ def _persist_scan_misses(device, misses, endpoint=None):
         return False
 
 
+def check_device_missing(device, seen, mark_fn, label, endpoint=None):
+    """Apply the shared miss threshold to one already-fetched device.
+
+    Cameras use this too: a camera is only "alive" when its NVR reports it, so
+    a single unreachable NVR must not mark the whole camera set offline.
+    Returns True when the device was marked offline this run.
+    """
+    cf = getattr(device, "custom_fields", None) or {}
+    if seen:
+        _persist_scan_misses(device, 0, endpoint)
+        return False
+    misses = int(cf.get("scan_misses") or 0) + 1
+    threshold_reached = misses >= OFFLINE_THRESHOLD
+    if not _persist_scan_misses(device, 0 if threshold_reached else misses, endpoint):
+        return False
+    if threshold_reached:
+        mark_fn(device.id, device.name)
+        return True
+    log("INFO", f"  {label} {device.name} not seen this run "
+        f"(miss {misses}/{OFFLINE_THRESHOLD}) -- keeping active")
+    return False
+
+
 def _check_offline(ip, live_ips, dev_id, dev_name, mark_fn, label, device=None,
                    endpoint=None):
     """Persist miss state when supplied a device; retain legacy callers too."""
@@ -1451,20 +1482,7 @@ def _check_offline(ip, live_ips, dev_id, dev_name, mark_fn, label, device=None,
                 f"(miss {misses}/{OFFLINE_THRESHOLD}) -- keeping active")
         return
 
-    cf = getattr(device, "custom_fields", None) or {}
-    previous = int(cf.get("scan_misses") or 0)
-    if ip in live_ips:
-        _persist_scan_misses(device, 0, endpoint)
-        return
-    misses = previous + 1
-    threshold_reached = misses >= OFFLINE_THRESHOLD
-    if not _persist_scan_misses(device, 0 if threshold_reached else misses, endpoint):
-        return
-    if threshold_reached:
-        mark_fn(dev_id, dev_name)
-    else:
-        log("INFO", f"  {label} {dev_name} not seen this run "
-            f"(miss {misses}/{OFFLINE_THRESHOLD}) -- keeping active")
+    check_device_missing(device, ip in live_ips, mark_fn, label, endpoint)
 
 # ── power monitoring ─────────────────────────────────────────────────────────
 POWER_PORT_NAME = "PSU1"

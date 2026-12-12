@@ -67,7 +67,8 @@ from netbox_sync.netbox import (get_netbox, ensure_server_device,
                                 mark_ftd_offline, mark_ap_offline,
                                 mark_ruckus_offline, mark_hikvision_offline,
                                 mark_dahua_offline, mark_unv_offline,
-                                mark_camera_offline, mark_unifi_offline,
+                                mark_camera_offline, check_device_missing,
+                                mark_unifi_offline,
                                 ensure_unifi_console, get_or_create_site,
                                 sync_wireless_lans, sweep_wireless_lans,
                                  ensure_custom_fields_if_set,
@@ -282,9 +283,11 @@ def process_nvrs(probes, collect_fn, ensure_fn, family, mac_map,
             except Exception as e:
                 log("ERROR", f"  camera sync failed for ch{cam.get('channel')}: {e}")
 
-        # Cameras no longer reported by this NVR -> offline (never deleted).
-        # "Reported" = serial seen OR channel still listed (a serial-fetch
-        # failure on a rate-limited NVR must not offline a live camera).
+        # Cameras no longer reported by this NVR -> offline after
+        # OFFLINE_THRESHOLD consecutive misses (never deleted, and never on a
+        # single flaky collect). "Reported" = serial seen OR channel still
+        # listed (a serial-fetch failure on a rate-limited NVR must not offline
+        # a live camera).
         try:
             for d in list(api.dcim.devices.filter(cf_cam_nvr=nvr_name,
                                                   cf_cam_enabled=True)):
@@ -293,10 +296,12 @@ def process_nvrs(probes, collect_fn, ensure_fn, family, mac_map,
                 if not serial:
                     serial = (d.serial or "").strip()
                 ch = str((d.custom_fields or {}).get("cam_channel") or "")
-                if ch and ch in seen_camera_channels:
-                    continue
-                if serial and serial not in seen_camera_serials:
-                    mark_camera_offline(d.id, d.name)
+                seen = bool((ch and ch in seen_camera_channels)
+                            or (serial and serial in seen_camera_serials))
+                # No channel and no serial evidence -> leave the camera alone.
+                if seen or ch or serial:
+                    check_device_missing(d, seen, mark_camera_offline, "camera",
+                                         api.dcim.devices)
         except Exception as e:
             log("ERROR", f"  camera offline sweep failed for {ip}: {e}")
 
@@ -306,16 +311,16 @@ def process_nvrs(probes, collect_fn, ensure_fn, family, mac_map,
 
 
 def _mark_nvr_cameras_offline_if_unreachable(api, nvr_ip, nvr_name, family):
-    """When an NVR is unreachable (collect failed), mark its cameras offline.
+    """When an NVR is unreachable (collect failed), count a miss per camera.
 
-    A camera is only 'alive' if its NVR reports it. When the NVR is
-    unreachable for consecutive runs, the camera should be marked offline
-    rather than staying active forever on stale data."""
+    A camera is only 'alive' if its NVR reports it. The shared
+    OFFLINE_THRESHOLD still applies, so one failed run of a flaky NVR does not
+    mark the whole camera set offline."""
     try:
         for d in list(api.dcim.devices.filter(cf_cam_nvr=nvr_name,
                                               cf_cam_enabled=True)):
-            mark_camera_offline(d.id, d.name)
-            log("INFO", f"  camera {d.name} marked offline (NVR {nvr_name} unreachable)")
+            check_device_missing(d, False, mark_camera_offline, "camera",
+                                 api.dcim.devices)
     except Exception as e:
         log("ERROR", f"  failed to mark cameras offline for unreachable NVR {nvr_ip}: {e}")
 

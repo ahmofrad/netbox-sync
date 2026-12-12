@@ -19,7 +19,7 @@ Read-only MCP server exposing NetBox inventory to Brain Bot (NanoCortex).
 - Endpoint (via nginx on 443): `https://<your-netbox-host>/mcp/sse`
 - Backend (localhost only): `127.0.0.1:8901`
 - Token: `MCP_NETBOX_TOKEN` in a protected server-side environment file (0600), read-only (`write_enabled: False`); never reuse the synchronization `NETBOX_TOKEN`
-- venv: `/home/sina/netbox-mcp/.venv` (fully offline-installed)
+- venv: a dedicated `/opt/netbox-mcp/.venv` next to the checkout (fully offline-installed)
 
 ## NanoCortex registration
 

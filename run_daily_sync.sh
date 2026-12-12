@@ -5,10 +5,10 @@
 # exited 0. All output goes to dated logs under ./logs next to this script.
 #
 # Cron example (midnight daily):
-#   0 0 * * * /home/sina/netbox-redfish/run_daily_sync.sh
+#   0 0 * * * /opt/netbox-sync/run_daily_sync.sh
 #
 # Optional log rotation (keep 30 days):
-#   0 1 * * * find /home/sina/netbox-redfish/logs -name "*.log" -mtime +30 -delete
+#   0 1 * * * find /opt/netbox-sync/logs -name "*.log" -mtime +30 -delete
 set -u
 
 # Repo root = directory containing this script (works from any checkout)
@@ -27,11 +27,16 @@ if [ "${SYNC_LOCK_BACKEND:-file}" = "redis" ]; then
     exec python "$BASE/sync_daily_redis.py"
 fi
 
-# Prevent overlap if yesterday's run is somehow still going
-exec 9>"$LOCKFILE"
-if ! flock -n 9; then
-    echo "[$(date '+%F %T')] another daily run is in progress — exiting" >> "$MAIN_LOG"
-    exit 1
+# Prevent overlap if yesterday's run is somehow still going. Systems without
+# flock keep the old behaviour and skip overlap protection.
+if command -v flock >/dev/null 2>&1; then
+    exec 9>"$LOCKFILE"
+    if ! flock -n 9; then
+        echo "[$(date '+%F %T')] another daily run is in progress — exiting" >> "$MAIN_LOG"
+        exit 1
+    fi
+else
+    echo "[$(date '+%F %T')] WARN flock not found — overlap protection disabled" >> "$MAIN_LOG"
 fi
 
 cd "$BASE" || exit 1

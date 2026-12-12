@@ -8,7 +8,9 @@ from dataclasses import dataclass, field
 
 from netbox_sync.config import (SITE_KEYWORD_MAP, SITE_UNKNOWN, SITE_IP_MAP,
                                 BMC_RANGES, STORAGE_RANGES, SAN_RANGES,
-                                CISCO_RANGES)
+                                CISCO_RANGES, FORTIGATE_RANGES, FORTIWEB_RANGES,
+                                FMC_RANGES, RUCKUS_RANGES, UNIFI_RANGES,
+                                HIKVISION_RANGES, DAHUA_RANGES, UNV_RANGES)
 
 # ── generic helpers ──────────────────────────────────────────────────────────
 def slugify(s):
@@ -48,7 +50,9 @@ def _mgmt_prefixlen(ip):
         addr = ipaddress.ip_address(str(ip).strip())
     except (ValueError, AttributeError):
         return 32
-    for ranges in (BMC_RANGES, STORAGE_RANGES, SAN_RANGES, CISCO_RANGES):
+    for ranges in (BMC_RANGES, STORAGE_RANGES, SAN_RANGES, CISCO_RANGES,
+                   FORTIGATE_RANGES, FORTIWEB_RANGES, FMC_RANGES, RUCKUS_RANGES,
+                   UNIFI_RANGES, HIKVISION_RANGES, DAHUA_RANGES, UNV_RANGES):
         for cidr in ranges:
             try:
                 net = ipaddress.ip_network(cidr, strict=False)
@@ -319,7 +323,10 @@ def name_storage_controller(props):
 def expand_ranges(ranges):
     ips = []
     for cidr in ranges:
-        net = ipaddress.ip_network(cidr, strict=False)
+        try:
+            net = ipaddress.ip_network(cidr, strict=False)
+        except ValueError as exc:
+            raise ValueError(f"invalid scan range {cidr!r}: {exc}") from exc
         if net.num_addresses == 1:
             ips.append(str(net.network_address))
         else:

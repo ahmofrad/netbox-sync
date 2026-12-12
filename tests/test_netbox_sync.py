@@ -1581,18 +1581,21 @@ REQUIRED_VARS = ["NETBOX_URL", "NETBOX_TOKEN", "REDFISH_USER", "REDFISH_PASS",
 def test_validate_config_ok_when_all_vars_present(monkeypatch):
     for var in REQUIRED_VARS:
         monkeypatch.setenv(var, "x")
+    monkeypatch.setenv("SAN_RANGES", "198.51.100.0/29")
     cfg._validate_config()  # must not raise
 
 
 def test_validate_config_lists_missing_vars(monkeypatch):
     for var in REQUIRED_VARS:
         monkeypatch.setenv(var, "x")
+    monkeypatch.setenv("SAN_RANGES", "198.51.100.0/29")
     monkeypatch.delenv("NETBOX_TOKEN")
     monkeypatch.delenv("SWITCH_PASS")
     with pytest.raises(RuntimeError, match="NETBOX_TOKEN"):
         cfg._validate_config()
     with pytest.raises(RuntimeError, match="SWITCH_PASS"):
         cfg._validate_config()
+
 
 
 # ── Cisco config ─────────────────────────────────────────────────────────────
@@ -1620,10 +1623,10 @@ def test_empty_range_env_disables_family(monkeypatch):
     assert cfg.BMC_RANGES == []
     assert cfg.STORAGE_RANGES == []
     assert cfg.SAN_RANGES == []
-    # Unset env vars still fall back to the documented placeholder defaults
+    # Unset env vars are also disabled: there are no documentation-IP defaults
     monkeypatch.delenv("BMC_RANGES")
     importlib.reload(cfg)
-    assert cfg.BMC_RANGES == cfg.DEFAULT_BMC_RANGES
+    assert cfg.BMC_RANGES == []
 
 
 def test_site_ip_map_parsing_and_sort(monkeypatch):
@@ -1651,7 +1654,8 @@ def test_validate_config_requires_cisco_creds_only_when_ranges_set(monkeypatch):
     monkeypatch.delenv("CISCO_RANGES", raising=False)
     monkeypatch.delenv("CISCO_USER", raising=False)
     monkeypatch.delenv("CISCO_PASS", raising=False)
-    cfg._validate_config()  # no ranges -> no creds needed
+    monkeypatch.setenv("SAN_RANGES", "198.51.100.0/29")
+    cfg._validate_config()  # no Cisco ranges -> no Cisco creds needed
 
     monkeypatch.setenv("CISCO_RANGES", "192.0.2.0/29")
     with pytest.raises(RuntimeError, match="CISCO_USER"):
