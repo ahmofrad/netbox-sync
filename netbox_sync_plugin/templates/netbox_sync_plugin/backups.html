@@ -1,0 +1,162 @@
+{% extends "base/layout.html" %}
+{% load static %}
+
+{% block title %}NetBox Sync &mdash; Config Backups (Oxidized){% endblock %}
+
+{% block head %}
+  <link rel="stylesheet" href="{% static 'netbox_sync_plugin/control-center.css' %}">
+  <link rel="stylesheet" href="{% static 'netbox_sync_plugin/backups.css' %}">
+{% endblock %}
+
+{% block content %}
+<main id="ox-backups-root"
+      class="nbx-shell"
+      data-is-superuser="{% if is_superuser %}1{% else %}0{% endif %}"
+      data-status-url="{{ status_url }}"
+      data-retry-url="{{ retry_url }}"
+      data-csrf="{{ csrf_token }}"
+      aria-labelledby="control-center-heading">
+  {% include "netbox_sync_plugin/control_center_shell.html" %}
+
+  {% if not snapshot.service_online %}
+    <div class="nbx-alert nbx-alert--error">
+      {{ snapshot.error|default:"Oxidized API is currently unreachable." }}
+    </div>
+  {% endif %}
+
+  <!-- KPI Strip -->
+  <section class="ox-kpi-grid" aria-label="Backup Health Summary">
+    <div class="nbx-card ox-kpi">
+      <div class="ox-kpi-label">Backup Coverage</div>
+      <div class="ox-kpi-value">
+        <span id="ox-kpi-pct">{{ snapshot.coverage_pct }}%</span>
+        <span id="ox-kpi-ratio" style="font-size:0.86rem; font-weight:500; color:var(--nbx-muted);">{{ snapshot.success }} / {{ snapshot.total }}</span>
+      </div>
+      <div class="ox-progress"><span id="ox-kpi-bar" style="width: {{ snapshot.coverage_pct }}%;"></span></div>
+      <div class="ox-kpi-sub">Active &amp; reachable switches, firewalls, WAFs &amp; SANs</div>
+    </div>
+
+    <div class="nbx-card ox-kpi">
+      <div class="ox-kpi-label">Needs Attention</div>
+      <div class="ox-kpi-value">
+        <span id="ox-kpi-attention" style="color:var(--nbx-err);">{{ snapshot.attention }}</span>
+        <span id="ox-kpi-failing" class="nbx-pill nbx-pill--err">{{ snapshot.no_connection }} failing</span>
+        <span id="ox-kpi-never" class="nbx-pill nbx-pill--warn">{{ snapshot.never }} never</span>
+      </div>
+      <div class="ox-kpi-sub">Devices without a current successful backup</div>
+    </div>
+
+    <div class="nbx-card ox-kpi">
+      <div class="ox-kpi-label">Git Repository</div>
+      <div id="ox-kpi-commits" class="ox-kpi-value nbx-mono">{% if snapshot.git.available %}{{ snapshot.git.commits }}{% else %}-{% endif %}</div>
+      <div id="ox-kpi-git-sub" class="ox-kpi-sub">
+        {% if snapshot.git.available %}{{ snapshot.git.tracked_files }} tracked configs &middot; {{ snapshot.git.repo_size }}{% else %}Git history unavailable{% endif %}
+      </div>
+    </div>
+
+    <div class="nbx-card ox-kpi">
+      <div class="ox-kpi-label">Status &amp; Actions</div>
+      <div style="display:flex; flex-wrap:wrap; gap:0.45rem; align-items:center;">
+        <span id="ox-service-pill" class="nbx-pill {% if snapshot.service_online %}nbx-pill--ok{% else %}nbx-pill--err{% endif %}">
+          {% if snapshot.service_online %}Oxidized: Online{% else %}Oxidized: Unreachable{% endif %}
+        </span>
+      </div>
+      <div style="display:flex; flex-wrap:wrap; gap:0.45rem; margin-top:0.2rem;">
+        {% if is_superuser %}
+          <form method="post" action="{{ reload_url }}" style="display:inline;">
+            {% csrf_token %}
+            <button type="submit" class="nbx-btn nbx-btn--primary nbx-btn--sm">Reload Inventory</button>
+          </form>
+        {% endif %}
+        <a href="/oxidized/" class="nbx-btn nbx-btn--sm" target="_blank" rel="noopener noreferrer">Open Oxidized UI</a>
+      </div>
+      <div id="ox-fetched-at" class="ox-kpi-sub">Updated {{ snapshot.fetched_at }}</div>
+    </div>
+  </section>
+
+  <!-- Platform Breakdown -->
+  <section class="nbx-card nbx-card--flush">
+    <div class="nbx-card-header">
+      <div>
+        <h2>Coverage by Platform</h2>
+        <p class="nbx-card-sub">Click a platform card to filter the device table below.</p>
+      </div>
+    </div>
+    <div style="padding: 0.9rem 1.15rem;">
+      <div id="ox-platforms" class="ox-platform-grid"></div>
+    </div>
+  </section>
+
+  <!-- Main Split: Node Table + Recent Git Activity -->
+  <div class="ox-main-grid">
+    <section class="nbx-card nbx-card--flush">
+      <div class="nbx-card-header">
+        <div>
+          <h2>Device Backup Status</h2>
+          <p class="nbx-card-sub">Auto-refreshes every 30s. Defaults to devices needing attention.</p>
+        </div>
+        <div class="ox-filters">
+          <input id="ox-search" type="search" class="form-control form-control-sm" placeholder="Filter device, IP, site…" style="min-width:190px;">
+          <select id="ox-site-filter" class="form-select form-select-sm" style="width:auto;">
+            <option value="all">All sites</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="ox-chip-row">
+        <button type="button" class="ox-chip is-active" data-ox-status="attention">Needs Attention (<span id="ox-chip-att-cnt">{{ snapshot.attention }}</span>)</button>
+        <button type="button" class="ox-chip" data-ox-status="no_connection">No Connection (<span id="ox-chip-err-cnt">{{ snapshot.no_connection }}</span>)</button>
+        <button type="button" class="ox-chip" data-ox-status="never">Never (<span id="ox-chip-nev-cnt">{{ snapshot.never }}</span>)</button>
+        <button type="button" class="ox-chip" data-ox-status="all">All Nodes (<span id="ox-chip-all-cnt">{{ snapshot.total }}</span>)</button>
+        <button type="button" id="ox-clear-filters" class="ox-chip">Clear Filters</button>
+      </div>
+
+      <div class="ox-table-wrap">
+        <table class="ox-table">
+          <thead>
+            <tr>
+              <th>Status</th>
+              <th>Device</th>
+              <th>Site</th>
+              <th>Model</th>
+              <th>IP</th>
+              <th>Last Attempt</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="ox-node-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="nbx-card nbx-card--flush">
+      <div class="nbx-card-header">
+        <div>
+          <h2>Recent Config Changes</h2>
+          <p class="nbx-card-sub">Latest commits in <span class="nbx-mono">configs.git</span></p>
+        </div>
+      </div>
+      <div id="ox-commit-list" class="ox-commit-list"></div>
+    </section>
+  </div>
+
+  <!-- Site Health Matrix -->
+  <section class="nbx-card nbx-card--flush">
+    <div class="nbx-card-header">
+      <div>
+        <h2>Site Health Matrix</h2>
+        <p class="nbx-card-sub">Click a site tile to filter the device table.</p>
+      </div>
+    </div>
+    <div style="padding: 0.9rem 1.15rem;">
+      <div id="ox-site-grid" class="ox-site-grid"></div>
+    </div>
+  </section>
+
+  {{ snapshot|json_script:"ox-backups-data" }}
+</main>
+{% endblock %}
+
+{% block javascript %}
+  <script src="{% static 'netbox_sync_plugin/backups.js' %}" defer></script>
+{% endblock %}

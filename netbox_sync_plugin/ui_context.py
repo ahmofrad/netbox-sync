@@ -81,6 +81,14 @@ def control_center_context(request, *, active_tab, audit_subtab="probes"):
             "active": active_tab == "vulnerabilities",
             "badge": vuln_open_count,
         })
+    if user and getattr(user, "is_authenticated", False):
+        tabs.append({
+            "key": "backups",
+            "label": "Backups",
+            "url": _plugin_url("backups"),
+            "active": active_tab == "backups",
+            "badge": None,
+        })
     if is_superuser:
         tabs.extend([
             {

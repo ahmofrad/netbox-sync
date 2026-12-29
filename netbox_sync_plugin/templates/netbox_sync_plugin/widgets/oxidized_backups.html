@@ -1,0 +1,47 @@
+<div class="d-flex flex-column gap-2">
+  {% if snapshot.service_online %}
+    <div class="d-flex align-items-baseline justify-content-between">
+      <div>
+        <span class="fs-2 fw-bold">{{ snapshot.coverage_pct }}%</span>
+        <span class="text-muted ms-1">{{ snapshot.success }} / {{ snapshot.total }}</span>
+      </div>
+      {% if snapshot.attention > 0 %}
+        <span class="badge text-bg-danger">{{ snapshot.attention }} need attention</span>
+      {% else %}
+        <span class="badge text-bg-success">All healthy</span>
+      {% endif %}
+    </div>
+
+    <div class="progress" style="height: 8px;" role="progressbar" aria-valuenow="{{ snapshot.coverage_pct }}" aria-valuemin="0" aria-valuemax="100">
+      <div class="progress-bar {% if snapshot.coverage_pct >= 95 %}bg-success{% elif snapshot.coverage_pct >= 80 %}bg-warning{% else %}bg-danger{% endif %}" style="width: {{ snapshot.coverage_pct }}%;"></div>
+    </div>
+
+    <div class="d-flex flex-wrap gap-3 small text-muted">
+      <span>Failing: <strong class="{% if snapshot.no_connection %}text-danger{% endif %}">{{ snapshot.no_connection }}</strong></span>
+      <span>Never: <strong class="{% if snapshot.never %}text-warning{% endif %}">{{ snapshot.never }}</strong></span>
+      {% if snapshot.git.available %}
+        <span>Git: <strong>{{ snapshot.git.commits }}</strong> commits ({{ snapshot.git.repo_size }})</span>
+      {% endif %}
+    </div>
+
+    {% if attention_nodes %}
+      <ul class="list-unstyled small mb-0 border-top pt-2">
+        {% for node in attention_nodes %}
+          <li class="d-flex justify-content-between align-items-center py-1">
+            <span class="text-truncate me-2">{{ node.group }} / <strong>{{ node.name }}</strong></span>
+            <span class="badge text-bg-{% if node.status == 'never' %}warning{% else %}danger{% endif %}">{{ node.status }}</span>
+          </li>
+        {% endfor %}
+      </ul>
+    {% endif %}
+  {% else %}
+    <div class="alert alert-warning mb-0 small">
+      {{ snapshot.error|default:"Oxidized service is unreachable." }}
+    </div>
+  {% endif %}
+
+  <div class="d-flex gap-2 pt-1 mt-auto">
+    <a href="{{ backups_url }}" class="btn btn-sm btn-outline-primary">Open Backups Dashboard</a>
+    <a href="/oxidized/" class="btn btn-sm btn-outline-secondary" target="_blank" rel="noopener noreferrer">Oxidized UI</a>
+  </div>
+</div>

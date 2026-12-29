@@ -33,6 +33,7 @@ class NetBoxSyncConfig(PluginConfig):
         # Never register an instance-less system job: rqworker would enqueue it
         # independently of plugin configuration and durable SyncState history.
         if not testing:
+            from . import widgets  # noqa: F401
             from django.db import OperationalError, ProgrammingError
             from .models import SyncState
             try:
