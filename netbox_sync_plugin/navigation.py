@@ -15,6 +15,10 @@ _OPERATIONS = PluginMenuItem(
     link="plugins:netbox_sync_plugin:operations", link_text="Operations",
     permissions=("netbox_sync_plugin.view_syncrun",))
 
+_VULNERABILITIES = PluginMenuItem(
+    link="plugins:netbox_sync_plugin:vulnerabilities", link_text="Vulnerabilities",
+    permissions=("netbox_sync_plugin.view_devicevulnerability",))
+
 
 def _configuration_item(name, text):
     return PluginMenuItem(link="plugins:netbox_sync_plugin:" + name,
@@ -27,6 +31,7 @@ _OXIDIZED = PluginMenuItem(
 
 menu_items = (
     _OPERATIONS,
+    _VULNERABILITIES,
     _OXIDIZED,
     _configuration_item("general_settings", "Settings"),
     _configuration_item("collectors", "Sources"),

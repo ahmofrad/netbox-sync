@@ -156,10 +156,13 @@ def test_navigation_exposes_operations_only_with_history_permission():
     item = navigation.menu_items[0]
     assert item.link == "plugins:netbox_sync_plugin:operations"
     assert item.permissions == ("netbox_sync_plugin.view_syncrun",)
-    backups_item = navigation.menu_items[1]
+    vuln_item = navigation.menu_items[1]
+    assert vuln_item.link == "plugins:netbox_sync_plugin:vulnerabilities"
+    assert vuln_item.permissions == ("netbox_sync_plugin.view_devicevulnerability",)
+    backups_item = navigation.menu_items[2]
     assert backups_item.link == "plugins:netbox_sync_plugin:backups"
     assert not backups_item.staff_only and not backups_item.permissions
-    assert all(item.staff_only and not item.permissions for item in navigation.menu_items[2:])
+    assert all(item.staff_only and not item.permissions for item in navigation.menu_items[3:])
 
 
 def test_current_health_requires_device_permission_and_restricts_queryset(monkeypatch):
