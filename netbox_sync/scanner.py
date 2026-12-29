@@ -1,5 +1,6 @@
 """Unified scanner: probes all configured IP ranges in parallel thread pools
 and returns discovered devices grouped by family."""
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from netbox_sync.collectors.brocade import probe_san_switch
@@ -19,9 +20,52 @@ from netbox_sync.config import (BMC_RANGES, STORAGE_RANGES, SAN_RANGES,
                                 CISCO_RANGES, FORTIGATE_RANGES, RUCKUS_RANGES,
                                 HIKVISION_RANGES, UNIFI_RANGES,
                                 DAHUA_RANGES, UNV_RANGES, FORTIWEB_RANGES,
-                                FMC_RANGES, MIKROTIK_RANGES, SCAN_WORKERS, log)
-from netbox_sync.utils import expand_ranges
+                                FMC_RANGES, MIKROTIK_RANGES,
+                                REDFISH_PORT, CISCO_PORT, SCAN_WORKERS,
+                                resolve_collector_profile, log)
+from netbox_sync.utils import expand_ranges, is_port_open
 from netbox_sync.report import classify_error, record_probe_failure
+
+
+PRESCAN_THRESHOLD = 32
+PRESCAN_WORKERS = 64
+PRESCAN_TIMEOUT = 0.8
+
+
+def _prescan_open_ips(ips, family, default_port, label, *,
+                      workers=PRESCAN_WORKERS, timeout=PRESCAN_TIMEOUT):
+    """Fast parallel TCP pre-sweep for large ranges.
+
+    Uses the collector's actual port (never misses devices that block ICMP
+    ping), keeps ``attempted`` intact for offline sweeps, and avoids flooding
+    ``SyncIssue`` with hundreds of dead subnet IP warnings.
+    """
+    if len(ips) <= PRESCAN_THRESHOLD:
+        return ips
+    t0 = time.monotonic()
+    targets = []
+    for ip in ips:
+        _, port, _, _ = resolve_collector_profile(family, ip, ("", ""), default_port)
+        targets.append((ip, port))
+    open_ips = []
+    with ThreadPoolExecutor(max_workers=min(workers, len(targets))) as ex:
+        futs = {
+            ex.submit(is_port_open, ip, port, timeout=timeout, retries=1): ip
+            for ip, port in targets
+        }
+        for fut in as_completed(futs):
+            try:
+                if fut.result():
+                    open_ips.append(futs[fut])
+            except Exception:
+                pass
+    elapsed = time.monotonic() - t0
+    dead = len(ips) - len(open_ips)
+    log("INFO", f"Pre-scan ({label}): {len(open_ips)}/{len(ips)} IPs reachable "
+                f"({dead} dead skipped in {elapsed:.1f}s)")
+    order = {ip: i for i, ip in enumerate(ips)}
+    open_ips.sort(key=order.__getitem__)
+    return open_ips
 
 
 def _drain_pool(ex, futures, on_hit):
@@ -65,9 +109,10 @@ def scan_all():
     bmc_ips = expand_ranges(BMC_RANGES)
     if bmc_ips:
         log("INFO", f"Scanning {len(bmc_ips)} IPs across {len(BMC_RANGES)} BMC ranges ...")
+        all_found.attempted["servers"] = set(bmc_ips)
+        live_bmc_ips = _prescan_open_ips(bmc_ips, "redfish", REDFISH_PORT, "servers")
         ex = ThreadPoolExecutor(max_workers=SCAN_WORKERS)
-        futures = {ex.submit(probe_redfish, ip): ip for ip in bmc_ips}
-        all_found.attempted["servers"] = set(futures.values())
+        futures = {ex.submit(probe_redfish, ip): ip for ip in live_bmc_ips}
         def _on_server(r):
             log("INFO", f"  + SERVER {r['ip']}  {r['model']}  s/n={r['serial']}")
             all_found["servers"].append(r)
@@ -129,9 +174,10 @@ def scan_all():
             log("INFO", f"Skipped {skipped_cisco} IP(s) in Cisco ranges already found.")
         if cisco_ips:
             log("INFO", f"Scanning {len(cisco_ips)} IPs for Cisco switches (SSH) ...")
+            all_found.attempted["cisco_switches"] = set(cisco_ips)
+            live_cisco_ips = _prescan_open_ips(cisco_ips, "cisco", CISCO_PORT, "cisco_switches")
             ex = ThreadPoolExecutor(max_workers=SCAN_WORKERS)
-            futures = {ex.submit(probe_cisco_switch, ip): ip for ip in cisco_ips}
-            all_found.attempted["cisco_switches"] = set(futures.values())
+            futures = {ex.submit(probe_cisco_switch, ip): ip for ip in live_cisco_ips}
             def _on_cisco(r):
                 log("INFO", f"  + CISCO {r['ip']}  {r['model']}  s/n={r['serial']}")
                 all_found["cisco_switches"].append(r)

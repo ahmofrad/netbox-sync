@@ -451,6 +451,17 @@ class CiscoSwitchSession:
 
 # ── probe + inventory collection ─────────────────────────────────────────────
 
+def _peek_ssh_banner(ip, port, timeout=2.0):
+    """Read the server's initial SSH banner without authenticating."""
+    import socket
+    try:
+        with socket.create_connection((ip, int(port)), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            return sock.recv(128).decode("utf-8", "ignore").strip()
+    except OSError:
+        return ""
+
+
 def probe_cisco_switch(ip, retries=2, retry_delay=3):
     _, port, _, _ = resolve_collector_profile(
         "cisco", ip, (CISCO_USER, CISCO_PASS), CISCO_PORT)
@@ -460,6 +471,10 @@ def probe_cisco_switch(ip, retries=2, retry_delay=3):
         if not is_port_open(ip, port, timeout=2.5, retries=1):
             record_probe_failure("Cisco switch", ip, "unreachable",
                                  f"port {port} closed or timed out")
+            return None
+        banner = _peek_ssh_banner(ip, port)
+        if banner.startswith("SSH-") and "openssh" in banner.lower():
+            log("INFO", f"  skip {ip}:{port} — non-Cisco SSH banner ({banner})")
             return None
         sess = CiscoSwitchSession(ip)
         try:
