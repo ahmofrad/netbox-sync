@@ -63,6 +63,27 @@ def test_run_family_issue_fields_and_permissions():
     assert "credential_versions" in fields  # Nonsecret UUID references only.
 
 
+def test_issue_record_evicts_unreachable_warning_for_real_error():
+    state = SyncState.objects.create(max_issues_per_run=2)
+    assert state.max_issues_per_run == 2
+    run = SyncRun.objects.create(trigger="manual", stage="pipeline")
+    family = SyncFamilyResult.objects.create(run=run, family_key="cisco_switches", display_label="Cisco")
+    SyncIssue.record(run, family=family, category="unreachable", severity="warning",
+                     source="192.0.2.1", message="unreachable")
+    SyncIssue.record(run, family=family, category="unreachable", severity="warning",
+                     source="192.0.2.2", message="unreachable")
+    real = SyncIssue.record(run, family=family, category="no data", severity="error",
+                            source="192.0.2.3", message="auth failed")
+    assert real is not None
+    assert run.issues.count() == 2
+    assert run.issues.filter(severity="error", source="192.0.2.3").exists()
+    # A third unreachable warning must NOT evict an existing real error
+    dropped = SyncIssue.record(run, family=family, category="unreachable", severity="warning",
+                               source="192.0.2.4", message="unreachable")
+    assert dropped is None
+    assert run.issues.filter(severity="error", source="192.0.2.3").exists()
+
+
 def test_retention_keeps_newest_completed_runs_only():
     active = SyncRun.objects.create(status="running")
     for _ in range(4):

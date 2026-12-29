@@ -177,7 +177,14 @@ class SyncIssue(models.Model):
             existing = run.issues.filter(family=family, category=category, severity=severity,
                                          source=source, message=clean).first()
             if existing is None:
-                return None
+                if severity == "error":
+                    # Never let unreachable warnings crowd out real errors.
+                    evict = run.issues.filter(category="unreachable").order_by("pk").first()
+                    if evict is None:
+                        return None
+                    evict.delete()
+                else:
+                    return None
         issue, created = cls.objects.get_or_create(
             run=run, family=family, category=category, severity=severity,
             source=source, message=clean,

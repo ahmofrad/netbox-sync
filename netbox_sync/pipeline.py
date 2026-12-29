@@ -50,9 +50,22 @@ def _run_assets(result, reporter):
         message = f"{errors} AssetExplorer operation(s) failed"
         result.failures.append({"stage": "assetexplorer", "message": message})
         if reporter is not None:
-            reporter.record_processing_failure("assetexplorer", "AssetExplorer", message)
-            if errors > 1:
-                reporter.record_device_outcome("failed", family="assetexplorer", count=errors - 1)
+            samples = stats.get("failure_samples") or []
+            if samples:
+                for idx, sample in enumerate(samples[:15], start=1):
+                    s_msg = sanitize_text(sample.get("message") or message, 350)
+                    s_cnt = max(1, int(sample.get("count") or 1))
+                    src = "AssetExplorer" if len(samples) == 1 else f"AssetExplorer #{idx}"
+                    reporter.record_processing_failure("assetexplorer", src, s_msg)
+                    if s_cnt > 1:
+                        reporter.record_device_outcome("failed", family="assetexplorer", count=s_cnt - 1)
+                recorded = sum(max(1, int(s.get("count") or 1)) for s in samples[:15])
+                if errors > recorded:
+                    reporter.record_device_outcome("failed", family="assetexplorer", count=errors - recorded)
+            else:
+                reporter.record_processing_failure("assetexplorer", "AssetExplorer", message)
+                if errors > 1:
+                    reporter.record_device_outcome("failed", family="assetexplorer", count=errors - 1)
     if reporter is not None:
         reporter.finish_family("assetexplorer", "partial" if errors and stats.get("completed") else None)
     result.assetexplorer_succeeded = not errors

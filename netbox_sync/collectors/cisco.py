@@ -1087,13 +1087,15 @@ def sync_interface_vlans(dev_id, ports, trunks, vid_map):
                                          or (t or {}).get("allowed"))
             if expanded is None:
                 payload["mode"] = "tagged-all"
+                payload["tagged_vlans"] = []
             else:
                 payload["mode"] = "tagged"
                 payload["tagged_vlans"] = [vid_map[v] for v in sorted(expanded)
                                            if v in vid_map]
         elif vlan_col.isdigit() and int(vlan_col) in vid_map:
             payload = {"id": iface.id, "mode": "access",
-                       "untagged_vlan": vid_map[int(vlan_col)]}
+                       "untagged_vlan": vid_map[int(vlan_col)],
+                       "tagged_vlans": []}
         if payload:
             updates.append(payload)
     if updates:

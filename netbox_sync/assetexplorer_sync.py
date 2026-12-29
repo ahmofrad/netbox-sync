@@ -598,10 +598,23 @@ def sync_assetexplorer():
     for line in failure_lines:
         log("WARN", f"    failed: {line}")
     log("INFO", "AssetExplorer sync complete")
-    return {"failed": failures, "completed": (
-        created + updated + backfilled + matched_skipped + inv_items_created +
-        inv_items_updated + inv_items_skipped
-    )}
+    sample_counts = Counter()
+    for line in failure_lines:
+        # Strip per-serial prefix to group repeated failure causes cleanly
+        reason = line.split(": ", 1)[1] if ": " in line else line
+        sample_counts[reason[:220]] += 1
+    failure_samples = [
+        {"message": msg, "count": cnt}
+        for msg, cnt in sample_counts.most_common(15)
+    ]
+    return {
+        "failed": failures,
+        "failure_samples": failure_samples,
+        "completed": (
+            created + updated + backfilled + matched_skipped + inv_items_created +
+            inv_items_updated + inv_items_skipped
+        ),
+    }
 
 
 def _ensure_inventory_item(api, rec, existing_devices, by_name):

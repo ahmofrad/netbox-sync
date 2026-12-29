@@ -73,6 +73,71 @@ def test_assetexplorer_failure_is_partial(monkeypatch):
     assert len(result.failures) == 1
 
 
+def test_assetexplorer_failure_samples_recorded_in_reporter(monkeypatch):
+    from netbox_sync import report
+    reporter = report.RunReporter()
+    monkeypatch.setattr(pipeline, "run_sync", lambda: None)
+    monkeypatch.setattr(
+        pipeline,
+        "sync_assetexplorer",
+        lambda: {
+            "failed": 5,
+            "completed": 10,
+            "failure_samples": [
+                {"message": "create failed: site is required", "count": 3},
+                {"message": "inventory item failed: HTTP 400", "count": 2},
+            ],
+        },
+    )
+
+    result = pipeline.run_pipeline(reporter=reporter)
+
+    assert result.partial is True
+    assert result.assetexplorer_state == "failed"
+    snap = reporter.snapshot()
+    messages = [i["message"] for i in snap["issues"] if i["family"] == "assetexplorer"]
+    assert "create failed: site is required" in messages
+    assert "inventory item failed: HTTP 400" in messages
+    assert snap["families"]["assetexplorer"]["counters"]["failed"] == 5
+
+
+def test_cisco_sync_interface_vlans_clears_tagged_vlans_on_access_and_tagged_all(monkeypatch):
+    from types import SimpleNamespace
+    from netbox_sync.collectors import cisco
+
+    captured = []
+    ifaces = [
+        SimpleNamespace(id=1, name="Gi1/0/1"),
+        SimpleNamespace(id=2, name="Gi1/0/2"),
+        SimpleNamespace(id=3, name="Gi1/0/3"),
+    ]
+    fake_api = SimpleNamespace(
+        dcim=SimpleNamespace(
+            interfaces=SimpleNamespace(
+                filter=lambda device_id: ifaces,
+                update=lambda rows: captured.extend(rows),
+            )
+        )
+    )
+    monkeypatch.setattr(cisco.netbox, "get_netbox", lambda: fake_api)
+
+    ports = [
+        {"port": "Gi1/0/1", "vlan": "10"},
+        {"port": "Gi1/0/2", "vlan": "trunk"},
+        {"port": "Gi1/0/3", "vlan": "trunk"},
+    ]
+    trunks = [
+        {"port": "Gi1/0/2", "native": 10, "allowed": "1-4094"},
+        {"port": "Gi1/0/3", "native": 10, "allowed": "10,20"},
+    ]
+    cisco.sync_interface_vlans(99, ports, trunks, {10: 100, 20: 200})
+
+    by_id = {row["id"]: row for row in captured}
+    assert by_id[1] == {"id": 1, "mode": "access", "untagged_vlan": 100, "tagged_vlans": []}
+    assert by_id[2] == {"id": 2, "mode": "tagged-all", "untagged_vlan": 100, "tagged_vlans": []}
+    assert by_id[3] == {"id": 3, "mode": "tagged", "untagged_vlan": 100, "tagged_vlans": [100, 200]}
+
+
 def test_unconfigured_assetexplorer_is_skipped_after_main(monkeypatch):
     monkeypatch.delenv("AE_URL")
     monkeypatch.delenv("AE_API_KEY")
