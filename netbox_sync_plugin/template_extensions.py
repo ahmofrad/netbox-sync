@@ -64,6 +64,7 @@ def _render_oxidized_panel(extension):
             "oxidized_name": name,
             "oxidized_node_full": f"{group}/{name}",
             "native_latest": native_latest,
+            "use_git_fetch": platform_name == "UniFi OS",
         },
     )
 

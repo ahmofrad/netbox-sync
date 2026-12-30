@@ -1,7 +1,7 @@
 """Control Center views for the Oxidized Config Backups dashboard."""
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
-from django.http import FileResponse, Http404, HttpResponseRedirect, JsonResponse
+from django.http import FileResponse, Http404, HttpResponse, HttpResponseRedirect, JsonResponse
 from django.urls import reverse
 from django.views import View
 from django.views.generic import TemplateView
@@ -9,6 +9,7 @@ from django.views.generic import TemplateView
 from .backups_service import (
     build_backups_snapshot,
     list_native_backups,
+    read_git_config,
     reload_oxidized_inventory,
     resolve_native_backup_path,
     retry_oxidized_node,
@@ -93,5 +94,18 @@ class BackupsNativeDownloadView(SuperuserRequiredMixin, View):
             content_type="application/octet-stream",
         )
         resp["Cache-Control"] = "no-store"
+        resp["X-Content-Type-Options"] = "nosniff"
+        return resp
+
+
+class BackupsGitFetchView(LoginRequiredMixin, View):
+    """Read-only viewer for redacted configs stored in configs.git (e.g. API-backed UniFi OS)."""
+    http_method_names = ("get", "head")
+
+    def get(self, request, group, name):
+        content = read_git_config(group, name)
+        if content is None:
+            raise Http404("Backup config not found.")
+        resp = HttpResponse(content, content_type="text/plain; charset=utf-8")
         resp["X-Content-Type-Options"] = "nosniff"
         return resp

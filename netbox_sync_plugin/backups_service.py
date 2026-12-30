@@ -336,3 +336,23 @@ def resolve_native_backup_path(controller, filename, *, base_dir=None):
         except OSError:
             continue
     return None
+
+
+def read_git_config(group, name, *, repo_path=OXIDIZED_REPO_PATH):
+    """Read a redacted config blob from HEAD in configs.git safely."""
+    grp = str(group or "").strip()
+    nm = str(name or "").strip()
+    if not _SAFE_SEGMENT_RE.match(grp) or grp in (".", ".."):
+        return None
+    if not _SAFE_SEGMENT_RE.match(nm) or nm in (".", ".."):
+        return None
+    if not os.path.isdir(repo_path):
+        return None
+    try:
+        return subprocess.check_output(
+            ["git", "-c", f"safe.directory={repo_path}", "-C", repo_path, "show", f"HEAD:{grp}/{nm}"],
+            stderr=subprocess.DEVNULL,
+            timeout=6.0,
+        )
+    except Exception:
+        return None

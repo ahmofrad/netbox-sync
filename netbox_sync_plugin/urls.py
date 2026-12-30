@@ -56,6 +56,11 @@ urlpatterns = [
         backups_views.BackupsNativeDownloadView.as_view(),
         name="backups_native_download",
     ),
+    path(
+        "backups/git/fetch/<str:group>/<str:name>",
+        backups_views.BackupsGitFetchView.as_view(),
+        name="backups_git_fetch",
+    ),
     path("oxidized/", oxidized_views.OxidizedRedirectView.as_view(), name="oxidized_redirect"),
     path("oxidized/auth/", oxidized_views.OxidizedAuthView.as_view(), name="oxidized_auth"),
 ]
