@@ -267,8 +267,14 @@ def classify_error(exc):
             return f"device API error (HTTP {status})"
         return f"HTTP {status} from device API"
     mod = type(exc).__module__ or ""
+    err_l = str(exc).lower()
+    if any(tok in err_l for tok in (
+        "incompatible ssh peer", "no acceptable kex", "no acceptable host key",
+        "no acceptable cipher", "no matching key exchange",
+    )):
+        return "SSH algorithm mismatch (legacy peer)"
     if isinstance(exc, socket.timeout) or "Timeout" in type(exc).__name__ \
-            or "timed out" in str(exc).lower():
+            or "timed out" in err_l:
         return "timeout"
     if isinstance(exc, (ConnectionRefusedError, socket.error)) \
             and "refused" in str(exc).lower():

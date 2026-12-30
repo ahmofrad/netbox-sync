@@ -1,8 +1,21 @@
 """Cisco Catalyst (IOS / IOS-XE) switches: netmiko SSH session, CLI output
 parsers, probing, inventory collection, interface sync and CDP/LLDP cable
 reconciliation."""
+import os
 import re
+import select
+import shutil
+import subprocess
 import time
+
+try:
+    import fcntl
+    import pty
+    import termios
+except ImportError:  # Windows test hosts
+    fcntl = None
+    pty = None
+    termios = None
 
 from netmiko import ConnectHandler
 
@@ -415,9 +428,26 @@ def _eth_interface_type(speed, type_str=None):
 
 # ── session (netmiko) ────────────────────────────────────────────────────────
 
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_IOS_PROMPT_RE = re.compile(r"(?:^|\r|\n)([^\r\n>#\s]{1,64}(?:\([^)\r\n]{1,32}\))?)[>#]\s*$")
+
+
+def _is_incompatible_ssh_error(exc):
+    msg = str(exc or "").lower()
+    return (
+        "incompatible ssh peer" in msg
+        or "no acceptable kex" in msg
+        or "no acceptable host key" in msg
+        or "no acceptable cipher" in msg
+        or "no matching key exchange" in msg
+        or "no matching host key" in msg
+    )
+
+
 class CiscoSwitchSession:
     """Thin netmiko wrapper for Catalyst IOS/IOS-XE. netmiko owns prompt
-    detection, paging (`terminal length 0`) and privilege handling."""
+    detection, paging (`terminal length 0`) and privilege handling, with an
+    OpenSSH legacy-algorithm PTY fallback for Paramiko 5.x."""
 
     def __init__(self, ip, port=None, timeout=20, credentials=None):
         self.ip = ip
@@ -426,18 +456,150 @@ class CiscoSwitchSession:
         self.port = port or resolved_port
         self.timeout = timeout
         self.conn = None
+        self.proc = None
+        self.master_fd = None
+        self._prompt_re = _IOS_PROMPT_RE
         self.username, self.password = credentials or creds
 
     def login(self):
-        self.conn = ConnectHandler(
-            device_type="cisco_ios",
-            host=self.ip, port=self.port,
-            username=self.username, password=self.password,
-            conn_timeout=self.timeout, auth_timeout=self.timeout,
-            banner_timeout=self.timeout,
-        )
+        try:
+            self.conn = ConnectHandler(
+                device_type="cisco_ios",
+                host=self.ip, port=self.port,
+                username=self.username, password=self.password,
+                conn_timeout=self.timeout, auth_timeout=self.timeout,
+                banner_timeout=self.timeout,
+            )
+        except Exception as exc:
+            if not _is_incompatible_ssh_error(exc):
+                raise
+            # Paramiko 5.x removed DH group1/group14-sha1/group-exchange-sha1 and ssh-rsa,
+            # which older Catalyst 2960-X IOS builds require. Fall back to OpenSSH over a
+            # local PTY without weakening Paramiko globally or exposing password in argv.
+            self._login_openssh()
+
+    def _recv_pty(self, timeout=0.25):
+        if self.master_fd is None:
+            return ""
+        ready, _, _ = select.select([self.master_fd], [], [], timeout)
+        if not ready:
+            return ""
+        try:
+            data = os.read(self.master_fd, 65535)
+        except OSError:
+            return ""
+        return data.decode("utf-8", errors="ignore") if data else ""
+
+    def _send_pty(self, text):
+        if self.master_fd is None:
+            raise RuntimeError("SSH PTY session not open")
+        os.write(self.master_fd, text.encode("utf-8"))
+
+    def _read_until_prompt(self, timeout=None):
+        limit = max(float(timeout or self.timeout), 5.0)
+        buf = ""
+        deadline = time.monotonic() + limit
+        while time.monotonic() < deadline:
+            chunk = self._recv_pty(timeout=0.25)
+            if chunk:
+                buf += chunk
+                cleaned = _ANSI_RE.sub("", buf)
+                if self._prompt_re.search(cleaned):
+                    return cleaned
+            elif self.proc is not None and self.proc.poll() is not None:
+                break
+        raise TimeoutError(f"timed out waiting for Cisco CLI prompt on {self.ip}")
+
+    def _login_openssh(self):
+        if pty is None or fcntl is None or termios is None:
+            raise RuntimeError("OpenSSH PTY fallback requires POSIX")
+        ssh_bin = shutil.which("ssh")
+        if not ssh_bin:
+            raise RuntimeError("ssh binary not found for legacy Cisco SSH fallback")
+        master_fd, slave_fd = pty.openpty()
+
+        def _attach_ctty():
+            os.setsid()
+            fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0)
+
+        cmd = [
+            ssh_bin, "-tt",
+            "-o", "KexAlgorithms=+diffie-hellman-group14-sha1,diffie-hellman-group1-sha1,diffie-hellman-group-exchange-sha1",
+            "-o", "HostKeyAlgorithms=+ssh-rsa",
+            "-o", "PubkeyAcceptedAlgorithms=+ssh-rsa",
+            "-o", "Ciphers=+aes128-cbc,aes256-cbc,3des-cbc",
+            "-o", "StrictHostKeyChecking=no",
+            "-o", "UserKnownHostsFile=/dev/null",
+            "-o", "LogLevel=ERROR",
+            "-o", "PreferredAuthentications=password,keyboard-interactive",
+            "-o", "PubkeyAuthentication=no",
+            "-o", f"ConnectTimeout={max(int(self.timeout), 1)}",
+            "-p", str(self.port),
+            f"{self.username}@{self.ip}",
+        ]
+        try:
+            self.proc = subprocess.Popen(
+                cmd,
+                stdin=slave_fd,
+                stdout=slave_fd,
+                stderr=slave_fd,
+                env=dict(os.environ, TERM="vt100"),
+                close_fds=True,
+                preexec_fn=_attach_ctty,
+            )
+            self.master_fd = master_fd
+        except Exception:
+            os.close(master_fd)
+            raise
+        finally:
+            os.close(slave_fd)
+
+        try:
+            buf = ""
+            sent_pw = False
+            deadline = time.monotonic() + max(float(self.timeout), 10.0)
+            while time.monotonic() < deadline:
+                chunk = self._recv_pty(timeout=0.25)
+                if chunk:
+                    buf += chunk
+                    cleaned = _ANSI_RE.sub("", buf)
+                    low = cleaned.lower()
+                    if "permission denied" in low or "authentication failed" in low:
+                        raise RuntimeError(f"Authentication failed on {self.ip}")
+                    if not sent_pw and re.search(r"password:\s*$", low):
+                        self._send_pty(f"{self.password}\n")
+                        sent_pw = True
+                        buf = ""
+                        continue
+                    if sent_pw:
+                        m = _IOS_PROMPT_RE.search(cleaned)
+                        if m:
+                            host_tok = re.escape(m.group(1))
+                            self._prompt_re = re.compile(rf"(?:^|\r|\n){host_tok}[>#]\s*$")
+                            self._send_pty("terminal length 0\n")
+                            self._read_until_prompt(timeout=min(self.timeout, 15))
+                            return
+                elif self.proc.poll() is not None:
+                    raise RuntimeError(f"OpenSSH exited early ({self.proc.returncode}) on {self.ip}")
+            raise TimeoutError(f"timed out logging into {self.ip} via OpenSSH fallback")
+        except Exception:
+            self.logout()
+            raise
 
     def run(self, command):
+        if self.master_fd is not None:
+            while self._recv_pty(timeout=0.05):
+                pass
+            self._send_pty(f"{command}\n")
+            raw = self._read_until_prompt(timeout=max(self.timeout, 30))
+            norm = raw.replace("\r\n", "\n").replace("\r", "\n")
+            lines = norm.split("\n")
+            cmd_s = command.strip()
+            if lines and cmd_s in lines[0]:
+                lines = lines[1:]
+            if lines and self._prompt_re.search("\n" + lines[-1]):
+                lines = lines[:-1]
+            return "\n".join(lines).strip()
         if not self.conn:
             raise RuntimeError("SSH session not open")
         return self.conn.send_command(command, read_timeout=self.timeout)
@@ -446,8 +608,29 @@ class CiscoSwitchSession:
         try:
             if self.conn:
                 self.conn.disconnect()
-        except Exception: pass
+        except Exception:
+            pass
         self.conn = None
+        if self.master_fd is not None:
+            try:
+                self._send_pty("exit\n")
+            except Exception:
+                pass
+            try:
+                os.close(self.master_fd)
+            except OSError:
+                pass
+            self.master_fd = None
+        if self.proc is not None:
+            try:
+                self.proc.terminate()
+                self.proc.wait(timeout=2)
+            except Exception:
+                try:
+                    self.proc.kill()
+                except Exception:
+                    pass
+            self.proc = None
 
 # ── probe + inventory collection ─────────────────────────────────────────────
 

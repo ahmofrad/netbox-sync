@@ -28,9 +28,11 @@ def _record_vcenter(result, summary, reporter):
         failed += errors
         completed += int(stats.get("created", 0)) + int(stats.get("updated", 0))
         if errors:
-            result.failures.append({"stage": "vcenter", "message": f"{name}: {errors} failure(s)"})
+            err_list = [sanitize_text(m, 300) for m in (stats.get("errors") or ()) if m]
+            detail = "; ".join(err_list[:3]) if err_list else "Collection or VM reconciliation failed"
+            result.failures.append({"stage": "vcenter", "message": f"{name}: {errors} failure(s): {detail}"})
             if reporter is not None:
-                reporter.record_processing_failure("vcenter", name, "Collection or VM reconciliation failed")
+                reporter.record_processing_failure("vcenter", name, detail)
                 if errors > 1:
                     reporter.record_device_outcome("failed", family="vcenter", count=errors - 1)
         if reporter is not None:

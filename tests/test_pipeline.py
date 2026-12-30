@@ -249,6 +249,29 @@ def test_partial_stage_results_reach_pipeline(monkeypatch):
     assert not pipeline.run_pipeline(mode="assetexplorer").partial
 
 
+def test_vcenter_error_details_reach_reporter(monkeypatch):
+    from netbox_sync import vcenter_sync as vs
+    from netbox_sync.collectors import vcenter
+    from netbox_sync.report import RunReporter
+
+    monkeypatch.setenv("NETBOX_SYNC_VCENTERS_JSON", "[{}]")
+    monkeypatch.setattr(vs, "VCENTER_SYNC_ENABLED", True)
+    monkeypatch.setattr(vs, "ensure_custom_fields", lambda: None)
+    monkeypatch.setattr(vcenter, "LAST_COLLECT_ERRORS", {"vCenter hq"})
+    monkeypatch.setattr(
+        vcenter,
+        "LAST_COLLECT_ERROR_MESSAGES",
+        {"vCenter hq": "connect failed (172.31.4.254): TimeoutError: timed out"},
+    )
+    monkeypatch.setattr(vcenter, "collect_all", lambda: {"vCenter hq": []})
+    monkeypatch.setattr(vs, "_sweep_deleted_vms", lambda data, failed_vcenters: {})
+    reporter = RunReporter()
+    result = pipeline.run_pipeline(mode="vcenter", reporter=reporter)
+    assert not result.succeeded
+    issues = [i["message"] for i in reporter.snapshot()["issues"] if i["family"] == "vcenter"]
+    assert any("TimeoutError: timed out" in m for m in issues)
+
+
 def test_vcenter_missing_inventory_and_failed_counts(monkeypatch):
     from netbox_sync import vcenter_sync as vs
     from netbox_sync.report import RunReporter

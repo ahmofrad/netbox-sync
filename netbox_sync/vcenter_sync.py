@@ -581,9 +581,13 @@ def sync_vcenter_all():
     ensure_custom_fields()
     data = vc_collector.collect_all()
     failed = set(getattr(vc_collector, "LAST_COLLECT_ERRORS", ()) or ())
+    collect_msgs = dict(getattr(vc_collector, "LAST_COLLECT_ERROR_MESSAGES", {}) or {})
     summary = {}
     for vc, vms in data.items():
         created = updated = 0
+        error_msgs = []
+        if vc in failed:
+            error_msgs.append(collect_msgs.get(vc) or "vCenter connection or collection failed")
         errors = int(vc in failed)
         for v in vms:
             try:
@@ -593,8 +597,14 @@ def sync_vcenter_all():
             except Exception as e:
                 errors += 1
                 failed.add(vc)
+                msg = f"VM {v.get('name')}: {type(e).__name__}: {e}"
+                if len(error_msgs) < 5:
+                    error_msgs.append(msg)
                 log("WARN", f"  vCenter {vc}: VM {v.get('name')} sync failed: {e}")
-        summary[vc] = {"vms": len(vms), "created": created, "updated": updated, "deleted": 0, "failed": errors}
+        summary[vc] = {
+            "vms": len(vms), "created": created, "updated": updated,
+            "deleted": 0, "failed": errors, "errors": error_msgs,
+        }
         log("INFO", f"  vCenter {vc}: {len(vms)} VMs (created={created}, updated={updated})")
 
     deleted_by_vc = _sweep_deleted_vms(data, failed_vcenters=failed)

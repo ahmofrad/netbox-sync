@@ -732,3 +732,55 @@ def test_assetexplorer_assigns_and_backfills_platform(monkeypatch):
     created_names = [p["name"] for p in platforms_ep.created]
     assert "MikroTik RouterOS" in created_names
     assert "Cisco IOS-XE" in created_names
+
+
+def test_assetexplorer_skips_location_backfill_when_rack_assigned(monkeypatch):
+    racked = FakeRecord(
+        20,
+        name="Racked-SW01",
+        serial="RACK001",
+        asset_tag="9991",
+        site=SimpleNamespace(id=1, name="HQ"),
+        rack=SimpleNamespace(id=55, name="R16"),
+        location=None,
+        role=SimpleNamespace(name="Switch"),
+        device_type=SimpleNamespace(model="WS-C2960X-48TS-L", manufacturer=SimpleNamespace(name="Cisco")),
+        platform=SimpleNamespace(id=9, name="Cisco IOS"),
+        custom_fields={"ae_asset_id": "20", "ae_location": "Server room"},
+    )
+    unracked = FakeRecord(
+        21,
+        name="Unracked-SW02",
+        serial="UNRACK002",
+        asset_tag="9992",
+        site=SimpleNamespace(id=1, name="HQ"),
+        rack=None,
+        location=None,
+        role=SimpleNamespace(name="Switch"),
+        device_type=SimpleNamespace(model="WS-C2960X-48TS-L", manufacturer=SimpleNamespace(name="Cisco")),
+        platform=SimpleNamespace(id=9, name="Cisco IOS"),
+        custom_fields={"ae_asset_id": "21", "ae_location": "Server room"},
+    )
+    ep = FakeEndpoint([racked, unracked])
+    _patch_helpers(monkeypatch, ep)
+    monkeypatch.setattr(ae_sync, "get_or_create_location", lambda *a, **k: 77)
+    monkeypatch.setattr(
+        ae_sync,
+        "get_netbox",
+        lambda: SimpleNamespace(
+            dcim=SimpleNamespace(
+                devices=ep,
+                locations=FakeEndpoint([]),
+                platforms=FakeEndpoint([]),
+                manufacturers=FakeEndpoint([FakeRecord(1, name="Cisco", slug="cisco")]),
+            ),
+        ),
+    )
+    _patch_fetch(monkeypatch, [
+        _normalize(_asset(id="20", name="Racked-SW01", org_serial_number="RACK001", location="Server room")),
+        _normalize(_asset(id="21", name="Unracked-SW02", org_serial_number="UNRACK002", location="Server room")),
+    ])
+    res = ae_sync.sync_assetexplorer()
+    assert res["failed"] == 0
+    assert not any(u["id"] == 20 and "location" in u for u in ep.updated)
+    assert any(u["id"] == 21 and u.get("location") == 77 for u in ep.updated)

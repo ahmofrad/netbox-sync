@@ -396,7 +396,7 @@ def sync_assetexplorer():
             cur_site_id = getattr(getattr(cur, "site", None), "id", None) or (
                 getattr(cur, "site", None) if isinstance(getattr(cur, "site", None), int) else None
             )
-            if not getattr(cur, "location", None) and eff_loc and cur_site_id:
+            if not getattr(cur, "location", None) and not getattr(cur, "rack", None) and eff_loc and cur_site_id:
                 try:
                     cur_tid = update_payload.get("tenant") or (
                         getattr(getattr(cur, "tenant", None), "id", None)
@@ -538,7 +538,7 @@ def sync_assetexplorer():
             site_id = getattr(getattr(d, "site", None), "id", None) or (
                 getattr(d, "site", None) if isinstance(getattr(d, "site", None), int) else None
             )
-            if has_locations and not getattr(d, "location", None) and loc_name and site_id:
+            if has_locations and not getattr(d, "location", None) and not getattr(d, "rack", None) and loc_name and site_id:
                 try:
                     tid = upd.get("tenant") or getattr(getattr(d, "tenant", None), "id", None) or (
                         getattr(d, "tenant", None) if isinstance(getattr(d, "tenant", None), int) else None

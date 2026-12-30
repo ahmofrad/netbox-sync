@@ -335,19 +335,23 @@ def extract_vm(vm, datacenter, vcenter, portgroups=None):
 
 
 LAST_COLLECT_ERRORS = set()
+LAST_COLLECT_ERROR_MESSAGES = {}
 
 
 def collect_all():
     """Return {vcenter_name: [extract_vm(...), ...]} for all configured vCenters."""
     LAST_COLLECT_ERRORS.clear()
+    LAST_COLLECT_ERROR_MESSAGES.clear()
     result = {}
     for entry in configured_vcenters():
         name, host = entry["name"], entry["host"]
         try:
             si = connect(host, user=entry["username"], pwd=entry["password"], port=entry["port"])
         except Exception as e:
+            msg = f"connect failed ({host}): {type(e).__name__}: {e}"
             log("ERROR", f"vCenter {name} ({host}) connect failed: {e}")
             LAST_COLLECT_ERRORS.add(name)
+            LAST_COLLECT_ERROR_MESSAGES[name] = msg
             result[name] = []
             continue
         try:
@@ -356,8 +360,10 @@ def collect_all():
             result[name] = vms
             log("INFO", f"vCenter {name}: collected {len(vms)} VMs")
         except Exception as e:
+            msg = f"collect failed ({host}): {type(e).__name__}: {e}"
             log("ERROR", f"vCenter {name} ({host}) collect failed: {e}")
             LAST_COLLECT_ERRORS.add(name)
+            LAST_COLLECT_ERROR_MESSAGES[name] = msg
             result[name] = []
         finally:
             Disconnect(si)
