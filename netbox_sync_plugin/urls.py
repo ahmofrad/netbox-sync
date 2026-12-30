@@ -51,6 +51,11 @@ urlpatterns = [
     path("backups/status/", backups_views.BackupsStatusView.as_view(), name="backups_status"),
     path("backups/retry/", backups_views.BackupsRetryView.as_view(), name="backups_retry"),
     path("backups/reload/", backups_views.BackupsReloadView.as_view(), name="backups_reload"),
+    path(
+        "backups/native/download/<str:controller>/<str:filename>",
+        backups_views.BackupsNativeDownloadView.as_view(),
+        name="backups_native_download",
+    ),
     path("oxidized/", oxidized_views.OxidizedRedirectView.as_view(), name="oxidized_redirect"),
     path("oxidized/auth/", oxidized_views.OxidizedAuthView.as_view(), name="oxidized_auth"),
 ]

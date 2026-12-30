@@ -16,6 +16,7 @@ except ImportError:
 
 import re
 
+from .backups_service import list_native_backups
 from .vuln_access import can_view_findings, visible_findings
 
 _OXIDIZED_PLATFORMS = frozenset({
@@ -45,12 +46,18 @@ def _render_oxidized_panel(extension):
     if not name:
         return ""
     group = _oxidized_group(getattr(getattr(obj, "site", None), "name", ""))
+    native_latest = None
+    if platform_name == "Ruckus ZoneDirector" and getattr(user, "is_superuser", False):
+        entries = list_native_backups(controller_filter=name)
+        if entries and entries[0].get("latest"):
+            native_latest = entries[0]["latest"]
     return extension.render(
         "netbox_sync_plugin/inc/device_oxidized_panel.html",
         extra_context={
             "oxidized_group": group,
             "oxidized_name": name,
             "oxidized_node_full": f"{group}/{name}",
+            "native_latest": native_latest,
         },
     )
 

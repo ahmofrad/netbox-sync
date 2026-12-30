@@ -153,6 +153,63 @@
     </div>
   </section>
 
+  {% if is_superuser %}
+  <!-- Superuser-only Native Ruckus ZoneDirector .bak Backups -->
+  <section class="nbx-card nbx-card--flush" aria-label="Native Controller Backups">
+    <div class="nbx-card-header">
+      <div>
+        <h2>Native Controller Backups (.bak)</h2>
+        <p class="nbx-card-sub">Full one-click-restorable Ruckus ZoneDirector backups (superuser only &middot; saved daily &middot; SHA-256 deduplicated).</p>
+      </div>
+      <span class="nbx-pill nbx-pill--warn">Superuser only</span>
+    </div>
+    <div class="ox-table-wrap">
+      <table class="ox-table">
+        <thead>
+          <tr>
+            <th>Controller</th>
+            <th>Latest File</th>
+            <th>Size</th>
+            <th>Saved At</th>
+            <th>SHA-256</th>
+            <th>Snapshots</th>
+            <th>Status</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for entry in native_backups %}
+            <tr>
+              <td><strong>{{ entry.controller }}</strong></td>
+              <td class="nbx-mono">{% if entry.latest %}{{ entry.latest.filename }}{% else %}-{% endif %}</td>
+              <td class="nbx-mono">{% if entry.latest %}{{ entry.latest.size_label }}{% else %}-{% endif %}</td>
+              <td class="nbx-mono" style="font-size:0.74rem; color:var(--nbx-muted);">{% if entry.latest %}{{ entry.latest.saved_at }}{% else %}-{% endif %}</td>
+              <td class="nbx-mono" style="font-size:0.74rem;">{% if entry.latest and entry.latest.sha256_short %}{{ entry.latest.sha256_short }}{% else %}-{% endif %}</td>
+              <td class="nbx-mono">{{ entry.total_snapshots }}</td>
+              <td>
+                <span class="nbx-pill {% if entry.last_status == 'ok' or entry.last_status == 'unchanged' %}nbx-pill--ok{% elif entry.last_status == 'error' %}nbx-pill--err{% else %}nbx-pill--warn{% endif %}">
+                  {{ entry.last_status }}
+                </span>
+              </td>
+              <td>
+                {% if entry.latest %}
+                  <a href="{% url 'plugins:netbox_sync_plugin:backups_native_download' entry.controller entry.latest.filename %}" class="nbx-btn nbx-btn--sm">Download .bak</a>
+                {% else %}
+                  <span style="color:var(--nbx-muted); font-size:0.75rem;">Pending</span>
+                {% endif %}
+              </td>
+            </tr>
+          {% empty %}
+            <tr>
+              <td colspan="8" style="text-align:center; color:var(--nbx-muted); padding:1.1rem;">No native controller backups captured yet.</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  {% endif %}
+
   {{ snapshot|json_script:"ox-backups-data" }}
 </main>
 {% endblock %}

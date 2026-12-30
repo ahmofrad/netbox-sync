@@ -3,12 +3,17 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 import json
 import os
+from pathlib import Path
+import re
 import subprocess
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 OXIDIZED_BASE_URL = os.environ.get("OXIDIZED_BASE_URL", "http://127.0.0.1:8888/oxidized").rstrip("/")
 OXIDIZED_REPO_PATH = os.environ.get("OXIDIZED_REPO_PATH", "/var/lib/oxidized/configs.git")
+RUCKUS_BACKUPS_DIR = os.environ.get("RUCKUS_BACKUPS_DIR", "/var/lib/oxidized/ruckus-backups")
+
+_SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 _MODEL_LABELS = {
     "IOS": "Cisco IOS / IOS-XE",
@@ -207,3 +212,108 @@ def reload_oxidized_inventory(*, base_url=OXIDIZED_BASE_URL):
     with urlopen(url, timeout=8.0) as resp:
         ok = 200 <= getattr(resp, "status", 200) < 400
     return ok, "Reloaded Oxidized inventory." if ok else "Failed to reload Oxidized inventory."
+
+
+def _format_bytes(size_bytes):
+    if size_bytes >= 1024 * 1024:
+        return f"{size_bytes / (1024 * 1024):.2f} MB"
+    if size_bytes >= 1024:
+        return f"{size_bytes / 1024:.1f} KB"
+    return f"{size_bytes} B"
+
+
+def list_native_backups(*, base_dir=RUCKUS_BACKUPS_DIR, controller_filter=None):
+    """Return superuser-only metadata for native Ruckus ZoneDirector .bak files."""
+    root = Path(base_dir)
+    if not root.is_dir():
+        return []
+    try:
+        root_resolved = root.resolve()
+    except OSError:
+        return []
+    items = []
+    try:
+        entries = sorted(root.iterdir(), key=lambda p: p.name.lower())
+    except OSError:
+        return []
+    for ctrl_dir in entries:
+        if not ctrl_dir.is_dir() or ctrl_dir.is_symlink():
+            continue
+        ctrl_name = ctrl_dir.name
+        if not _SAFE_SEGMENT_RE.match(ctrl_name) or ctrl_name in (".", ".."):
+            continue
+        if controller_filter and ctrl_name.lower() != controller_filter.lower():
+            continue
+        try:
+            if ctrl_dir.resolve().parent != root_resolved:
+                continue
+        except OSError:
+            continue
+        manifest = {}
+        manifest_path = ctrl_dir / "manifest.json"
+        if manifest_path.is_file() and not manifest_path.is_symlink():
+            try:
+                raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if isinstance(raw_manifest, dict):
+                    manifest = raw_manifest
+            except Exception:
+                manifest = {}
+        file_meta = manifest.get("files") if isinstance(manifest.get("files"), dict) else {}
+        snapshots = []
+        try:
+            candidates = [p for p in ctrl_dir.iterdir() if p.is_file() and not p.is_symlink() and p.name.endswith(".bak")]
+        except OSError:
+            continue
+        for bak in candidates:
+            if not _SAFE_SEGMENT_RE.match(bak.name):
+                continue
+            try:
+                st = bak.stat()
+            except OSError:
+                continue
+            meta = file_meta.get(bak.name) if isinstance(file_meta.get(bak.name), dict) else {}
+            sha = str(meta.get("sha256") or "")
+            mtime_str = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+            snapshots.append({
+                "controller": ctrl_name,
+                "filename": bak.name,
+                "size_bytes": st.st_size,
+                "size_label": _format_bytes(st.st_size),
+                "mtime": st.st_mtime,
+                "saved_at": mtime_str,
+                "sha256_short": sha[:12] if sha else "",
+            })
+        snapshots.sort(key=lambda s: (s["mtime"], s["filename"]), reverse=True)
+        items.append({
+            "controller": ctrl_name,
+            "latest": snapshots[0] if snapshots else None,
+            "snapshots": snapshots[:10],
+            "total_snapshots": len(snapshots),
+            "last_checked": str(manifest.get("last_checked") or ""),
+            "last_status": str(manifest.get("last_status") or ("ok" if snapshots else "pending")),
+            "last_error": str(manifest.get("last_error") or ""),
+        })
+    return items
+
+
+def resolve_native_backup_path(controller, filename, *, base_dir=RUCKUS_BACKUPS_DIR):
+    """Safely resolve a requested .bak path inside RUCKUS_BACKUPS_DIR, or return None."""
+    ctrl = str(controller or "").strip()
+    fname = str(filename or "").strip()
+    if not _SAFE_SEGMENT_RE.match(ctrl) or ctrl in (".", ".."):
+        return None
+    if not _SAFE_SEGMENT_RE.match(fname) or not fname.endswith(".bak"):
+        return None
+    try:
+        root_resolved = Path(base_dir).resolve()
+        candidate = (root_resolved / ctrl / fname)
+        if candidate.is_symlink() or candidate.parent.is_symlink():
+            return None
+        resolved = candidate.resolve()
+        if resolved.parent != root_resolved / ctrl or resolved.parent.parent != root_resolved:
+            return None
+        if not resolved.is_file():
+            return None
+        return resolved
+    except OSError:
+        return None

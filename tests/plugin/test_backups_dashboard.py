@@ -246,3 +246,71 @@ def test_oxidized_backups_widget_renders_online_and_offline():
     with patch("netbox_sync_plugin.widgets.build_backups_snapshot", return_value=offline):
         off_html = widget.render(request)
     assert "Oxidized API unreachable (OSError)." in off_html
+
+
+def test_native_backups_listing_and_safe_download(tmp_path):
+    ctrl_dir = tmp_path / "Ruckus-Controller_02"
+    ctrl_dir.mkdir()
+    bak_file = ctrl_dir / "Ruckus-Controller_02_db_12302026100021.bak"
+    payload = b"ZD_BACKUP_BINARY" * 100
+    bak_file.write_bytes(payload)
+    (ctrl_dir / "manifest.json").write_text(
+        json.dumps({
+            "last_checked": "2026-12-30 06:30 UTC",
+            "last_status": "ok",
+            "files": {bak_file.name: {"sha256": "deadbeef1234567890abcdef"}},
+        }),
+        encoding="utf-8",
+    )
+    # Non-.bak files are ignored
+    (ctrl_dir / "notes.txt").write_text("ignore", encoding="utf-8")
+
+    entries = backups_service.list_native_backups(base_dir=tmp_path)
+    assert len(entries) == 1
+    assert entries[0]["controller"] == "Ruckus-Controller_02"
+    assert entries[0]["total_snapshots"] == 1
+    assert entries[0]["latest"]["filename"] == bak_file.name
+    assert entries[0]["latest"]["sha256_short"] == "deadbeef1234"
+
+    # Safe path resolution
+    assert backups_service.resolve_native_backup_path("Ruckus-Controller_02", bak_file.name, base_dir=tmp_path) == bak_file.resolve()
+    assert backups_service.resolve_native_backup_path("../etc", "passwd.bak", base_dir=tmp_path) is None
+    assert backups_service.resolve_native_backup_path("Ruckus-Controller_02", "notes.txt", base_dir=tmp_path) is None
+    assert backups_service.resolve_native_backup_path("Ruckus-Controller_02", "../../secret.bak", base_dir=tmp_path) is None
+
+    dl_url = reverse(
+        "plugins:netbox_sync_plugin:backups_native_download",
+        args=["Ruckus-Controller_02", bak_file.name],
+    )
+    dash_url = reverse("plugins:netbox_sync_plugin:backups")
+    snap = _fake_snapshot()
+
+    anon = Client()
+    assert anon.get(dl_url).status_code == 302
+
+    reader = Client()
+    reader.force_login(_make_user("bk_nat_reader", is_superuser=False))
+    assert reader.get(dl_url).status_code == 403
+    with patch("netbox_sync_plugin.backups_views.build_backups_snapshot", return_value=snap), \
+         patch("netbox_sync_plugin.vuln_access.can_view_findings", return_value=False):
+        r_html = reader.get(dash_url).content.decode("utf-8")
+        assert "Native Controller Backups" not in r_html
+        assert bak_file.name not in r_html
+
+    admin = Client()
+    admin.force_login(_make_user("bk_nat_admin", is_superuser=True))
+    with patch("netbox_sync_plugin.backups_views.resolve_native_backup_path", return_value=bak_file):
+        dl_resp = admin.get(dl_url)
+        assert dl_resp.status_code == 200
+        assert dl_resp["Content-Type"] == "application/octet-stream"
+        assert "attachment" in dl_resp["Content-Disposition"]
+        assert dl_resp["Cache-Control"] == "no-store"
+        assert b"".join(dl_resp.streaming_content) == payload
+
+    with patch("netbox_sync_plugin.backups_views.build_backups_snapshot", return_value=snap), \
+         patch("netbox_sync_plugin.backups_views.list_native_backups", return_value=entries), \
+         patch("netbox_sync_plugin.vuln_access.can_view_findings", return_value=True):
+        a_html = admin.get(dash_url).content.decode("utf-8")
+        assert "Native Controller Backups (.bak)" in a_html
+        assert bak_file.name in a_html
+        assert "deadbeef1234" in a_html
