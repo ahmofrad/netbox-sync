@@ -22,11 +22,12 @@ from netbox_sync.vuln import (
 )
 from netbox_sync.vuln.matcher import FingerprintIndex
 from netbox_sync.vuln.feeds import (
-    DEFAULT_FEED_URLS, fetch_broadcom_vmsa, fetch_cisco_psirt, fetch_cisa_kev,
-    fetch_debian_tracker, fetch_fortinet_psirt, fetch_hikvision_psirt,
-    fetch_hpe_bulletin, fetch_microsoft_msrc, fetch_mikrotik_rss, fetch_nvd_api,
-    fetch_osv_api, fetch_paloalto_api, fetch_redhat_sec, fetch_ubuntu_usn,
-    fetch_ubiquiti_sec, fetch_vendor_feed, probe_feed,
+    DEFAULT_FEED_URLS, extract_cisco_sa_id, fetch_broadcom_vmsa, fetch_cisco_csaf,
+    fetch_cisco_psirt, fetch_cisa_kev, fetch_debian_tracker, fetch_fortinet_psirt,
+    fetch_hikvision_psirt, fetch_hpe_bulletin, fetch_microsoft_msrc, fetch_mikrotik_rss,
+    fetch_nvd_api, fetch_osv_api, fetch_paloalto_api, fetch_redhat_sec, fetch_ubuntu_usn,
+    fetch_ubiquiti_sec, fetch_vendor_feed, lookup_cisco_sa_from_nvd,
+    merge_cisco_csaf_ranges, parse_cisco_csaf_ranges, probe_feed,
 )
 from .constants import QUEUE_NAME
 from .services import _scheduling_lock
@@ -478,24 +479,39 @@ class VulnerabilityService:
             existing.severity = defaults["severity"]
             changed = True
         has_new_bounds = any(
-            isinstance(r, dict) and any(
-                r.get(k) for k in (
-                    "version", "version_start_including", "version_start_excluding",
-                    "version_end_including", "version_end_excluding",
+            isinstance(r, dict) and (
+                bool(r.get("versions"))
+                or any(
+                    r.get(k) for k in (
+                        "version", "version_start_including", "version_start_excluding",
+                        "version_end_including", "version_end_excluding",
+                    )
                 )
             )
             for r in (defaults["affected_ranges"] or ())
         )
         has_old_bounds = any(
-            isinstance(r, dict) and any(
-                r.get(k) for k in (
-                    "version", "version_start_including", "version_start_excluding",
-                    "version_end_including", "version_end_excluding",
+            isinstance(r, dict) and (
+                bool(r.get("versions"))
+                or any(
+                    r.get(k) for k in (
+                        "version", "version_start_including", "version_start_excluding",
+                        "version_end_including", "version_end_excluding",
+                    )
                 )
             )
             for r in (existing.affected_ranges or ())
         )
-        if defaults["affected_ranges"] and (
+        old_has_csaf_versions = any(
+            isinstance(r, dict) and r.get("vendor") == "cisco" and isinstance(r.get("versions"), list)
+            for r in (existing.affected_ranges or ())
+        )
+        new_has_csaf_versions = any(
+            isinstance(r, dict) and r.get("vendor") == "cisco" and isinstance(r.get("versions"), list)
+            for r in (defaults["affected_ranges"] or ())
+        )
+        preserve_csaf = old_has_csaf_versions and not new_has_csaf_versions
+        if defaults["affected_ranges"] and not preserve_csaf and (
             (has_new_bounds and defaults["source_provider"] != "cisa_kev" and defaults["affected_ranges"] != existing.affected_ranges)
             or (not has_old_bounds and len(defaults["affected_ranges"]) >= len(existing.affected_ranges or ()))
         ):
@@ -507,7 +523,10 @@ class VulnerabilityService:
         if defaults["remediation"] and not existing.remediation:
             existing.remediation = defaults["remediation"]
             changed = True
-        if defaults["reference_url"] and not existing.reference_url:
+        if defaults["reference_url"] and (
+            not existing.reference_url
+            or (extract_cisco_sa_id(defaults["reference_url"]) and not extract_cisco_sa_id(existing.reference_url))
+        ):
             existing.reference_url = defaults["reference_url"]
             changed = True
         if mod_dt and (existing.modified_at is None or mod_dt > existing.modified_at):
@@ -714,6 +733,13 @@ class VulnerabilityService:
                     _apply_fetch_result(sp["src"], recs, cur, exc)
 
             index = FingerprintIndex(fingerprints)
+            if sources:
+                nvd_src = next((s for s in sources if s.provider == "nvd_api"), None)
+                self._enrich_cisco_csaf_advisories(
+                    advisory_by_cve.values(),
+                    proxy_url=self._resolve_proxy(nvd_src),
+                    api_key=self._decrypt_source_secret(nvd_src).get("value", "") if nvd_src else "",
+                )
             findings_by_key = {
                 (item.advisory_id, item.object_kind, item.netbox_object_id): item
                 for item in DeviceVulnerability.objects.all().iterator()
@@ -889,3 +915,105 @@ class VulnerabilityService:
                     lock.release()
                 except Exception:
                     pass
+
+    @staticmethod
+    def _enrich_cisco_csaf_advisories(advisories, *, proxy_url="", api_key="", max_per_scan=200):
+        """Enrich Cisco OS advisories lacking exact CSAF versions from Cisco's public CSAF JSON."""
+        import time
+
+        os_products = {"ios", "ios_xe", "nx-os"}
+        candidates = []
+        for adv in advisories:
+            ranges = adv.affected_ranges or []
+            if not ranges:
+                continue
+            has_cisco_os = any(
+                isinstance(r, dict)
+                and str(r.get("vendor") or "").lower() == "cisco"
+                and str(r.get("product") or "").lower() in os_products
+                for r in ranges
+            )
+            if not has_cisco_os:
+                continue
+            already_csaf = any(
+                isinstance(r, dict)
+                and str(r.get("vendor") or "").lower() == "cisco"
+                and isinstance(r.get("versions"), list)
+                for r in ranges
+            )
+            if already_csaf:
+                continue
+            # Skip only-exact advisories only if no coarse range bound exists
+            has_coarse = any(
+                isinstance(r, dict)
+                and str(r.get("vendor") or "").lower() == "cisco"
+                and str(r.get("product") or "").lower() in os_products
+                and (
+                    r.get("version_start_including")
+                    or r.get("version_start_excluding")
+                    or r.get("version_end_including")
+                    or r.get("version_end_excluding")
+                    or not r.get("version")
+                )
+                for r in ranges
+            )
+            if not has_coarse:
+                continue
+            candidates.append(adv)
+        if not candidates:
+            return 0
+
+        csaf_cache = {}
+        updated = 0
+        spacing = 0.7 if api_key else 6.1
+        nvd_calls = 0
+        adv_sa_pairs = []
+        for adv in candidates[:max_per_scan]:
+            sa_id = extract_cisco_sa_id(adv.reference_url)
+            if not sa_id and nvd_calls < 40:
+                if nvd_calls > 0:
+                    time.sleep(spacing)
+                nvd_calls += 1
+                try:
+                    sa_id = lookup_cisco_sa_from_nvd(
+                        adv.cve_id, api_key=api_key, proxy_url=proxy_url, timeout=15
+                    )
+                except Exception:
+                    sa_id = ""
+                if sa_id:
+                    adv.reference_url = (
+                        "https://sec.cloudapps.cisco.com/security/center/content/"
+                        f"CiscoSecurityAdvisory/{sa_id}"
+                    )
+            if sa_id:
+                adv_sa_pairs.append((adv, sa_id))
+
+        unique_sa_ids = list(dict.fromkeys(sa for _, sa in adv_sa_pairs))
+        if unique_sa_ids:
+            def _fetch_one(sid):
+                try:
+                    return sid, fetch_cisco_csaf(sid, proxy_url=proxy_url, timeout=20)
+                except Exception:
+                    return sid, None
+
+            if len(unique_sa_ids) == 1:
+                sid, doc = _fetch_one(unique_sa_ids[0])
+                csaf_cache[sid] = doc
+            else:
+                with ThreadPoolExecutor(max_workers=min(8, len(unique_sa_ids))) as ex:
+                    for sid, doc in ex.map(_fetch_one, unique_sa_ids):
+                        csaf_cache[sid] = doc
+
+        for adv, sa_id in adv_sa_pairs:
+            doc = csaf_cache.get(sa_id)
+            if not doc:
+                continue
+            csaf_ranges, covered = parse_cisco_csaf_ranges(doc, cve_id=adv.cve_id)
+            if not covered:
+                continue
+            new_ranges = merge_cisco_csaf_ranges(adv.affected_ranges, csaf_ranges, covered)
+            if new_ranges != adv.affected_ranges:
+                adv.affected_ranges = new_ranges
+                adv.save(update_fields=("affected_ranges", "reference_url"))
+                updated += 1
+        return updated

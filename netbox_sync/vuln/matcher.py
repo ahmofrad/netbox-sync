@@ -176,7 +176,24 @@ def compare_versions(left, right):
     return 0
 
 
-_CISCO_IOS_TRAIN_RE = re.compile(r"^\d+\.\d+(?:\\?\(\d+[a-z]*\\?\))([a-z]+)", re.IGNORECASE)
+_CISCO_IOS_TRAIN_RE = re.compile(
+    r"^\d+\.\d+(?:\\?\(\d+[a-z]*\\?\)|\.\d+)([a-z]+)",
+    re.IGNORECASE,
+)
+_INVALID_BOUNDS = frozenset({"", "*", "-", "n/a", "na", "unspecified", "unknown", "none", "all"})
+
+
+def _normalize_bound(value):
+    text = str(value or "").strip()
+    return "" if text.lower() in _INVALID_BOUNDS else text
+
+
+def _version_key(version_str):
+    """Return normalized comparable token tuple with trailing zero tokens trimmed."""
+    tokens = list(parse_version_tuple(version_str))
+    while tokens and tokens[-1] == (0, 0, ""):
+        tokens.pop()
+    return tuple(tokens)
 _MSA_TRAIN_RE = re.compile(r"^([a-z]{2})\d{3}", re.IGNORECASE)
 _ILO_PRODUCT_GEN_RE = re.compile(r"^integrated_lights-out_([3-7])_firmware$", re.IGNORECASE)
 _ILO_BOUND_GEN_RE = re.compile(r"^ilo\s*([3-7])\s+v?(.+)$", re.IGNORECASE)
@@ -248,7 +265,7 @@ def _match_vendor_product(affected, fp):
     allowed_products = PRODUCT_ALIASES.get(fp.product, {fp.product})
     if adv_product == fp.product or adv_product in allowed_products:
         return True
-    if len(fp.product) >= 6 and fp.product in adv_product:
+    if fp.product not in PRODUCT_ALIASES and len(fp.product) >= 6 and fp.product in adv_product:
         return True
     model_name = getattr(fp, "model_name", "") or ""
     if model_name and fp.vendor in ("hikvision", "dahua", "uniview", "commscope"):
@@ -295,11 +312,19 @@ def correlate_advisory(advisory_ranges, fp, *, min_confidence="version_range"):
             if int(vm_m.group(2)) < int(fx_m.group(2)):
                 return True, "version_range"
             continue
-        exact_ver = str(entry.get("version") or "").strip()
-        v_start_inc = str(entry.get("version_start_including") or "").strip()
-        v_start_exc = str(entry.get("version_start_excluding") or "").strip()
-        v_end_inc = str(entry.get("version_end_including") or "").strip()
-        v_end_exc = str(entry.get("version_end_excluding") or "").strip()
+        exact_versions = entry.get("versions")
+        if isinstance(exact_versions, (list, tuple)):
+            if not fp.version:
+                continue
+            fp_key = _version_key(fp.version)
+            if fp_key and any(_version_key(v) == fp_key for v in exact_versions if v):
+                return True, "exact_cpe"
+            continue
+        exact_ver = _normalize_bound(entry.get("version"))
+        v_start_inc = _normalize_bound(entry.get("version_start_including"))
+        v_start_exc = _normalize_bound(entry.get("version_start_excluding"))
+        v_end_inc = _normalize_bound(entry.get("version_end_including"))
+        v_end_exc = _normalize_bound(entry.get("version_end_excluding"))
         if fp_ilo_gen:
             adv_prod = str(entry.get("product") or "").strip().lower()
             entry_gens = set()

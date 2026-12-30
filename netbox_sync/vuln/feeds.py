@@ -126,7 +126,180 @@ def _nvd_metrics(cve_obj):
     return None, "unknown"
 
 
+_CISCO_SA_RE = re.compile(r"(cisco-sa-[a-zA-Z0-9-]+)", re.IGNORECASE)
+_CISCO_CSAF_FAMILY_MAP = {
+    "ios": ("cisco", "ios"),
+    "cisco ios software": ("cisco", "ios"),
+    "cisco ios xe software": ("cisco", "ios_xe"),
+    "ios xe": ("cisco", "ios_xe"),
+    "cisco nx-os software": ("cisco", "nx-os"),
+    "cisco secure firewall threat defense": ("cisco", "secure_firewall_threat_defense"),
+    "cisco secure firewall threat defense software": ("cisco", "secure_firewall_threat_defense"),
+    "cisco firepower threat defense software": ("cisco", "secure_firewall_threat_defense"),
+    "firepower threat defense": ("cisco", "secure_firewall_threat_defense"),
+    "cisco secure firewall management center": ("cisco", "secure_firewall_management_center"),
+    "cisco secure firewall management center software": ("cisco", "secure_firewall_management_center"),
+    "cisco firepower management center software": ("cisco", "secure_firewall_management_center"),
+    "firepower management center": ("cisco", "secure_firewall_management_center"),
+}
+_CISCO_CSAF_OS_PRODUCTS = ("ios", "ios_xe", "nx-os")
+_CISCO_CSAF_ALL_MAPPED = set(prod for _, prod in _CISCO_CSAF_FAMILY_MAP.values())
+
+
+def extract_cisco_sa_id(*values):
+    """Extract case-preserved Cisco advisory ID (e.g. 'cisco-sa-twamp-kV4FHugn')."""
+    for raw in values:
+        m = _CISCO_SA_RE.search(str(raw or ""))
+        if m:
+            return m.group(1)
+    return ""
+
+
+def _walk_csaf_product_tree(branches, path=(), out=None):
+    if out is None:
+        out = {}
+    for branch in branches or ():
+        if not isinstance(branch, dict):
+            continue
+        name = str(branch.get("name") or "")
+        cat = str(branch.get("category") or "")
+        next_path = path + ((cat, name),)
+        prod = branch.get("product")
+        if isinstance(prod, dict) and prod.get("product_id"):
+            out[str(prod["product_id"])] = (str(prod.get("name") or name), next_path)
+        _walk_csaf_product_tree(branch.get("branches"), next_path, out)
+    return out
+
+
+def _clean_csaf_version(raw_name):
+    text = str(raw_name or "").strip()
+    if not text:
+        return ""
+    text = re.sub(
+        r"^(?:cisco\s+)?(?:ios\s+xe|ios|nx-os|secure\s+firewall\s+threat\s+defense|"
+        r"firepower\s+threat\s+defense|secure\s+firewall\s+management\s+center|"
+        r"firepower\s+management\s+center)(?:\s+software)?\s+",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    ).strip()
+    if text and " " not in text and text[0].isdigit():
+        return text.lower()
+    m = re.search(
+        r"(\d+(?:\.\d+)+(?:\(\d+[a-zA-Z]*\)[a-zA-Z0-9.]*|[a-zA-Z0-9.]*))",
+        text,
+    )
+    return m.group(1).lower() if m else ""
+
+
+def parse_cisco_csaf_ranges(data, cve_id=""):
+    """Parse exact known_affected firmware versions from a Cisco CSAF 2.0 document.
+
+    Returns (ranges_list, authoritative_products_set) where ranges_list uses compact
+    ``{"vendor": "cisco", "product": ..., "versions": [...]}`` entries.
+    """
+    if not isinstance(data, dict):
+        return [], set()
+    pid_map = _walk_csaf_product_tree((data.get("product_tree") or {}).get("branches"))
+    vulns = data.get("vulnerabilities") or []
+    target_cve = str(cve_id or "").strip().upper()
+    affected_pids = set()
+    for vuln in vulns:
+        if not isinstance(vuln, dict):
+            continue
+        vcve = str(vuln.get("cve") or "").strip().upper()
+        if target_cve and vcve and vcve != target_cve:
+            continue
+        affected_pids.update(str(p) for p in ((vuln.get("product_status") or {}).get("known_affected") or ()))
+    if not affected_pids and target_cve:
+        for vuln in vulns:
+            if isinstance(vuln, dict):
+                affected_pids.update(str(p) for p in ((vuln.get("product_status") or {}).get("known_affected") or ()))
+    if not affected_pids:
+        return [], set()
+
+    versions_by_product = defaultdict(set)
+    for pid in affected_pids:
+        entry = pid_map.get(pid)
+        if not entry:
+            continue
+        pname, path = entry
+        fam = next((n for cat, n in path if cat == "product_family"), "")
+        if not fam:
+            fam = next((n for cat, n in path if cat == "product_name"), "")
+        mapped = _CISCO_CSAF_FAMILY_MAP.get(fam.strip().lower())
+        if not mapped:
+            continue
+        ver = _clean_csaf_version(pname)
+        if ver:
+            versions_by_product[mapped].add(ver)
+
+    ranges = [
+        {"vendor": vendor, "product": product, "versions": sorted(vers)}
+        for (vendor, product), vers in sorted(versions_by_product.items())
+        if vers
+    ]
+    # Classic IOS / IOS XE / NX-OS are authoritative whenever CSAF lists known_affected PIDs.
+    covered = set(_CISCO_CSAF_OS_PRODUCTS)
+    covered.update(r["product"] for r in ranges)
+    return ranges, covered
+
+
+def merge_cisco_csaf_ranges(existing_ranges, csaf_ranges, covered_products):
+    """Replace covered Cisco product ranges with exact CSAF versions while preserving others."""
+    kept = []
+    for entry in existing_ranges or ():
+        if not isinstance(entry, dict):
+            continue
+        vendor = str(entry.get("vendor") or "").strip().lower()
+        product = str(entry.get("product") or "").strip().lower()
+        if vendor == "cisco" and product in covered_products:
+            continue
+        kept.append(entry)
+    kept.extend(csaf_ranges)
+    return kept
+
+
+def fetch_cisco_csaf(sa_id, *, verify_tls=True, proxy_url="", timeout=20, session=None):
+    """Fetch official Cisco CSAF JSON (case-sensitive advisory ID)."""
+    clean_id = extract_cisco_sa_id(sa_id)
+    if not clean_id:
+        return None
+    s = session or _session(verify_tls, proxy_url)
+    url = (
+        "https://sec.cloudapps.cisco.com/security/center/content/"
+        f"CiscoSecurityAdvisory/{clean_id}/csaf/{clean_id}.json"
+    )
+    resp = s.get(url, timeout=timeout)
+    if getattr(resp, "status_code", 200) == 404:
+        return None
+    resp.raise_for_status()
+    return resp.json()
+
+
+def lookup_cisco_sa_from_nvd(cve_id, *, api_key="", verify_tls=True, proxy_url="", timeout=20, session=None):
+    """Look up a case-preserved cisco-sa-* ID from NVD API v2.0 references for one CVE."""
+    s = session or _session(verify_tls, proxy_url)
+    headers = {"apiKey": api_key} if api_key else {}
+    resp = s.get(
+        DEFAULT_FEED_URLS["nvd_api"],
+        params={"cveId": str(cve_id or "").strip().upper()},
+        headers=headers,
+        timeout=timeout,
+    )
+    if getattr(resp, "status_code", 200) in (400, 404):
+        return ""
+    resp.raise_for_status()
+    vulns = (resp.json() or {}).get("vulnerabilities") or []
+    if not vulns:
+        return ""
+    refs = (vulns[0].get("cve") or {}).get("references") or []
+    return extract_cisco_sa_id(*(ref.get("url") for ref in refs if isinstance(ref, dict)))
+
+
 def _has_range_bounds(entry):
+    if entry.get("versions"):
+        return True
     return any(
         bool(str(entry.get(k) or "").strip())
         for k in (
@@ -206,6 +379,35 @@ def _nvd_affected_ranges(cve_obj):
     return out
 
 
+def _prefer_aff_over_cfg(aff_entries, cfg_entries):
+    """Return True when CNA affected[] bounds are more accurate than NVD configurations[]."""
+    if not aff_entries:
+        return False
+    if not cfg_entries:
+        return True
+    aff_bounded = any(_has_range_bounds(r) for r in aff_entries)
+    cfg_bounded = any(_has_range_bounds(r) for r in cfg_entries)
+    if not aff_bounded:
+        return False
+    if not cfg_bounded:
+        return True
+    cfg_exact = [r for r in cfg_entries if r.get("version")]
+    aff_exact = [r for r in aff_entries if r.get("version")]
+    if cfg_exact and not aff_exact:
+        aff_open_start = any(
+            not r.get("version")
+            and (
+                (not r.get("version_start_including") and not r.get("version_start_excluding"))
+                or str(r.get("version_start_including") or "").strip() in ("0", "*")
+            )
+            for r in aff_entries
+        )
+        # Never let a single/open-start coarse CNA range wipe out exact NVD CPE versions.
+        if aff_open_start or (len(aff_entries) == 1 and len(cfg_exact) >= 2):
+            return False
+    return True
+
+
 def _nvd_ranges(cve_obj):
     cfg_ranges = []
     for config in cve_obj.get("configurations") or ():
@@ -230,15 +432,19 @@ def _nvd_ranges(cve_obj):
     if not aff_ranges:
         return cfg_ranges
 
-    bounded_keys = {(r["vendor"], r["product"]) for r in aff_ranges if _has_range_bounds(r)}
-    cfg_keys = {(r["vendor"], r["product"]) for r in cfg_ranges}
-    merged = [r for r in aff_ranges if (r["vendor"], r["product"]) in bounded_keys]
-    merged.extend(r for r in cfg_ranges if (r["vendor"], r["product"]) not in bounded_keys)
-    merged.extend(
-        r for r in aff_ranges
-        if (r["vendor"], r["product"]) not in bounded_keys
-        and (r["vendor"], r["product"]) not in cfg_keys
-    )
+    aff_by_key = defaultdict(list)
+    cfg_by_key = defaultdict(list)
+    for r in aff_ranges:
+        aff_by_key[(r["vendor"], r["product"])].append(r)
+    for r in cfg_ranges:
+        cfg_by_key[(r["vendor"], r["product"])].append(r)
+
+    chosen_aff = {
+        key for key, entries in aff_by_key.items()
+        if _prefer_aff_over_cfg(entries, cfg_by_key.get(key, ()))
+    }
+    merged = [r for r in aff_ranges if (r["vendor"], r["product"]) in chosen_aff]
+    merged.extend(r for r in cfg_ranges if (r["vendor"], r["product"]) not in chosen_aff)
     return merged
 
 
@@ -305,7 +511,11 @@ def _parse_nvd_payload(payload):
             descs[0].get("value", "") if descs else ""
         )
         refs = cve_obj.get("references") or []
-        ref_url = refs[0].get("url", "") if refs else f"https://nvd.nist.gov/vuln/detail/{cve_id}"
+        cisco_ref = next(
+            (r.get("url", "") for r in refs if isinstance(r, dict) and extract_cisco_sa_id(r.get("url"))),
+            "",
+        )
+        ref_url = cisco_ref or (refs[0].get("url", "") if refs else f"https://nvd.nist.gov/vuln/detail/{cve_id}")
         ranges = _nvd_ranges(cve_obj)
         fixed = next((r.get("version_end_excluding") for r in ranges if r.get("version_end_excluding")), "")
         records.append(AdvisoryRecord(

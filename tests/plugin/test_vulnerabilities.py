@@ -1531,3 +1531,217 @@ def test_fingerprint_index_filters_product_buckets_and_runs_concurrent_non_nvd_f
     finding = DeviceVulnerability.objects.get(netbox_object_id=701, advisory__cve_id="CVE-2026-10001")
     assert finding.status == "open"
     assert finding.advisory.is_kev is True
+
+
+def test_systemic_firmware_train_product_nvd_and_csaf_matching():
+    from netbox_sync.vuln.feeds import (
+        AdvisoryRecord,
+        _parse_nvd_payload,
+        extract_cisco_sa_id,
+        merge_cisco_csaf_ranges,
+        parse_cisco_csaf_ranges,
+    )
+    from netbox_sync.vuln.fingerprint import DeviceFingerprint
+    from netbox_sync_plugin.vuln_models import VulnerabilityAdvisory
+
+    fp_ios = DeviceFingerprint(
+        "device", 901, "NXP-Core", "192.168.230.2", "NXP",
+        "cisco", "cisco", "ios", "15.2(7)e14", "cpe:2.3:o:cisco:ios", "15.2(7)E14",
+    )
+    fp_xe = DeviceFingerprint(
+        "device", 902, "Core-9200", "192.168.230.3", "NXP",
+        "cisco", "cisco", "ios_xe", "17.09.05", "cpe:2.3:o:cisco:ios_xe", "17.09.05",
+    )
+    fp_fg = DeviceFingerprint(
+        "device", 903, "FW-01", "192.168.230.4", "HQ",
+        "fortigate", "fortinet", "fortios", "7.2.14", "cpe:2.3:o:fortinet:fortios", "7.2.14",
+    )
+
+    # 1. Dotted IOS M-train and IOS-XE 3.x S/SG-train must NOT match E-train 15.2(7)e14
+    assert correlate_advisory(
+        [{"vendor": "cisco", "product": "ios", "version_end_including": "15.6.3m1"}], fp_ios
+    ) == (False, "")
+    assert correlate_advisory(
+        [{"vendor": "cisco", "product": "ios", "version_start_including": "3.16.8s", "version_end_excluding": "16.3.8"}],
+        fp_ios,
+    ) == (False, "")
+    assert correlate_advisory(
+        [{"vendor": "cisco", "product": "ios", "version_start_including": "3.2.0sg", "version_end_including": "17.17.1"}],
+        fp_ios,
+    ) == (False, "")
+    # Placeholder bounds ignored cleanly
+    assert correlate_advisory(
+        [{"vendor": "cisco", "product": "ios", "version_start_including": "unspecified", "version_end_excluding": "n/a"}],
+        fp_ios,
+    ) == (False, "")
+
+    # 2. Substring product leakage blocked for explicitly aliased products
+    assert correlate_advisory(
+        [{"vendor": "cisco", "product": "ios_xe_sd-wan", "version_end_including": "17.12.1"}], fp_xe
+    ) == (False, "")
+    assert correlate_advisory(
+        [{"vendor": "fortinet", "product": "fortios-6k7k", "version_end_including": "7.2.14"}], fp_fg
+    ) == (False, "")
+
+    # 3. Compact exact 'versions' list matches normalized versions (17.09.05 == 17.9.5) and rejects non-listed
+    compact = [{"vendor": "cisco", "product": "ios_xe", "versions": ["16.12.9", "17.9.5"]}]
+    assert correlate_advisory(compact, fp_xe) == (True, "exact_cpe")
+    assert correlate_advisory(
+        [{"vendor": "cisco", "product": "ios_xe", "versions": ["16.12.9", "17.9.4"]}], fp_xe
+    ) == (False, "")
+
+    # 4. _nvd_ranges keeps exact NVD configurations CPEs over coarse open-start CNA affected bounds
+    payload_mixed = {
+        "vulnerabilities": [{
+            "cve": {
+                "id": "CVE-2025-20196",
+                "references": [
+                    {"url": "https://nvd.nist.gov/vuln/detail/CVE-2025-20196"},
+                    {"url": "https://sec.cloudapps.cisco.com/security/center/content/CiscoSecurityAdvisory/cisco-sa-iox-dos-95Fqnf7b"},
+                ],
+                "configurations": [{
+                    "nodes": [{
+                        "cpeMatch": [
+                            {"vulnerable": True, "criteria": "cpe:2.3:o:cisco:ios_xe:16.12.9:*:*:*:*:*:*:*"},
+                            {"vulnerable": True, "criteria": "cpe:2.3:o:cisco:ios_xe:17.9.5:*:*:*:*:*:*:*"},
+                        ]
+                    }]
+                }],
+                "affected": [{
+                    "affectedData": [{
+                        "vendor": "cisco",
+                        "product": "cisco_ios_xe_software",
+                        "cpes": ["cpe:2.3:o:cisco:ios_xe:*:*:*:*:*:*:*:*"],
+                        "versions": [{"status": "affected", "version": "0", "lessThan": "17.15.2"}],
+                    }]
+                }],
+            }
+        }]
+    }
+    rec = _parse_nvd_payload(payload_mixed)[0]
+    assert extract_cisco_sa_id(rec.reference_url) == "cisco-sa-iox-dos-95Fqnf7b"
+    assert rec.affected_ranges == [
+        {"vendor": "cisco", "product": "ios_xe", "version": "16.12.9"},
+        {"vendor": "cisco", "product": "ios_xe", "version": "17.9.5"},
+    ]
+
+    # Per-branch Fortinet CNA affected ranges still override collapsed NVD configurations ranges
+    payload_fnet = {
+        "vulnerabilities": [{
+            "cve": {
+                "id": "CVE-2026-99999",
+                "configurations": [{
+                    "nodes": [{
+                        "cpeMatch": [{
+                            "vulnerable": True,
+                            "criteria": "cpe:2.3:a:fortinet:fortiweb:*:*:*:*:*:*:*:*",
+                            "versionStartIncluding": "7.0.0",
+                            "versionEndIncluding": "7.4.4",
+                        }]
+                    }]
+                }],
+                "affected": [{
+                    "affectedData": [{
+                        "vendor": "fortinet",
+                        "product": "fortiweb",
+                        "cpes": ["cpe:2.3:a:fortinet:fortiweb:*:*:*:*:*:*:*:*"],
+                        "versions": [
+                            {"status": "affected", "version": "7.0.0", "lessThan": "7.0.13"},
+                            {"status": "affected", "version": "7.2.0", "lessThan": "7.2.13"},
+                        ],
+                    }]
+                }],
+            }
+        }]
+    }
+    fnet_rec = _parse_nvd_payload(payload_fnet)[0]
+    assert fnet_rec.affected_ranges == [
+        {"vendor": "fortinet", "product": "fortiweb", "version": "", "version_start_including": "7.0.0", "version_end_excluding": "7.0.13"},
+        {"vendor": "fortinet", "product": "fortiweb", "version": "", "version_start_including": "7.2.0", "version_end_excluding": "7.2.13"},
+    ]
+
+    # 5. CSAF parser maps only authoritative Cisco OS families and preserves non-Cisco ranges
+    csaf_doc = {
+        "product_tree": {
+            "branches": [{
+                "name": "Cisco",
+                "category": "vendor",
+                "branches": [
+                    {
+                        "name": "IOS",
+                        "category": "product_family",
+                        "branches": [{
+                            "name": "15.0EX",
+                            "category": "product_version",
+                            "branches": [{
+                                "name": "15.0(2)EX5",
+                                "category": "service_pack",
+                                "product": {"name": "15.0(2)EX5", "product_id": "P1"},
+                            }],
+                        }],
+                    },
+                    {
+                        "name": "Cisco IOS XE Software",
+                        "category": "product_family",
+                        "branches": [{
+                            "name": "17.9.5",
+                            "category": "service_pack",
+                            "product": {"name": "17.9.5", "product_id": "P2"},
+                        }],
+                    },
+                    {
+                        "name": "Cisco IOS XE Catalyst SD-WAN",
+                        "category": "product_family",
+                        "branches": [{
+                            "name": "17.15.4",
+                            "category": "service_pack",
+                            "product": {"name": "17.15.4", "product_id": "P3"},
+                        }],
+                    },
+                ],
+            }]
+        },
+        "vulnerabilities": [{
+            "cve": "CVE-2017-12240",
+            "product_status": {"known_affected": ["P1", "P2", "P3"]},
+        }],
+    }
+    csaf_ranges, covered = parse_cisco_csaf_ranges(csaf_doc, cve_id="CVE-2017-12240")
+    assert csaf_ranges == [
+        {"vendor": "cisco", "product": "ios", "versions": ["15.0(2)ex5"]},
+        {"vendor": "cisco", "product": "ios_xe", "versions": ["17.9.5"]},
+    ]
+    assert covered == {"ios", "ios_xe", "nx-os"}
+    merged = merge_cisco_csaf_ranges(
+        [
+            {"vendor": "cisco", "product": "ios", "version_start_including": "12.2", "version_end_including": "15.6"},
+            {"vendor": "siemens", "product": "sinec_nms", "version_end_excluding": "2.0"},
+        ],
+        csaf_ranges,
+        covered,
+    )
+    assert merged == [
+        {"vendor": "siemens", "product": "sinec_nms", "version_end_excluding": "2.0"},
+        {"vendor": "cisco", "product": "ios", "versions": ["15.0(2)ex5"]},
+        {"vendor": "cisco", "product": "ios_xe", "versions": ["17.9.5"]},
+    ]
+
+    # 6. _upsert_advisory never lets coarse NVD range overwrite existing Cisco CSAF versions
+    VulnerabilityAdvisory.objects.filter(cve_id="CVE-2017-12240").delete()
+    adv = VulnerabilityAdvisory.objects.create(
+        cve_id="CVE-2017-12240",
+        severity="critical",
+        affected_ranges=csaf_ranges,
+        reference_url="https://sec.cloudapps.cisco.com/security/center/content/CiscoSecurityAdvisory/cisco-sa-20170927-dhcp",
+    )
+    VulnerabilityService._upsert_advisory(
+        AdvisoryRecord(
+            cve_id="CVE-2017-12240",
+            severity="critical",
+            affected_ranges=[{"vendor": "cisco", "product": "ios", "version_start_including": "12.2", "version_end_including": "15.6"}],
+            provider="nvd_api",
+        ),
+        advisory_by_cve={"CVE-2017-12240": adv},
+    )
+    adv.refresh_from_db()
+    assert adv.affected_ranges == csaf_ranges
