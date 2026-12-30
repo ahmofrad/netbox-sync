@@ -1,9 +1,22 @@
 """Ruckus ZoneDirector (ZD) wireless controllers: interactive-shell session,
 identity/AP/WLAN parsers, probe and collection."""
+import os
 import re
+import select
+import shutil
+import subprocess
 import time
 
 import paramiko
+
+try:
+    import fcntl
+    import pty
+    import termios
+except ImportError:  # Windows test hosts
+    fcntl = None
+    pty = None
+    termios = None
 
 from netbox_sync.config import (RUCKUS_USER, RUCKUS_PASS, RUCKUS_PORT,
                                 RUCKUS_HA_MAP, resolve_collector_profile, log)
@@ -40,62 +53,171 @@ class RuckusSession:
         self.timeout = timeout
         self.client = None
         self.chan = None
+        self.proc = None
+        self.master_fd = None
         self.username, self.password = credentials or creds
 
     def login(self):
         self.client = paramiko.SSHClient()
         self.client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        self.client.connect(hostname=self.ip, port=self.port,
-                            username=self.username, password=self.password,
-                            timeout=self.timeout, allow_agent=False,
-                            look_for_keys=False)
+        try:
+            self.client.connect(hostname=self.ip, port=self.port,
+                                username=self.username, password=self.password,
+                                timeout=self.timeout, allow_agent=False,
+                                look_for_keys=False)
+        except paramiko.ssh_exception.IncompatiblePeer:
+            # Paramiko 5.x dropped ssh-rsa, which older ZD1200 Dropbear SSH
+            # servers require. Fall back to OpenSSH over a local PTY without
+            # downgrading Paramiko globally or exposing the password in argv.
+            self.client.close()
+            self.client = None
+            self._login_openssh()
+            return
         self.chan = self.client.invoke_shell()
         self.chan.settimeout(self.timeout)
+        self._complete_cli_login()
+
+    def _login_openssh(self):
+        if pty is None or fcntl is None or termios is None:
+            raise RuntimeError("OpenSSH PTY fallback requires POSIX")
+        ssh_bin = shutil.which("ssh")
+        if not ssh_bin:
+            raise RuntimeError("ssh binary not found for legacy Ruckus host key fallback")
+        master_fd, slave_fd = pty.openpty()
+
+        def _attach_ctty():
+            os.setsid()
+            fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0)
+
+        env = dict(os.environ, TERM="vt100")
+        cmd = [
+            ssh_bin, "-tt",
+            "-o", "HostKeyAlgorithms=+ssh-rsa",
+            "-o", "PubkeyAcceptedAlgorithms=+ssh-rsa",
+            "-o", "StrictHostKeyChecking=no",
+            "-o", "UserKnownHostsFile=/dev/null",
+            "-o", "LogLevel=ERROR",
+            "-o", "PreferredAuthentications=password,keyboard-interactive",
+            "-o", "PubkeyAuthentication=no",
+            "-o", f"ConnectTimeout={max(int(self.timeout), 1)}",
+            "-p", str(self.port),
+            f"{self.username}@{self.ip}",
+        ]
+        try:
+            self.proc = subprocess.Popen(
+                cmd,
+                stdin=slave_fd,
+                stdout=slave_fd,
+                stderr=slave_fd,
+                env=env,
+                close_fds=True,
+                preexec_fn=_attach_ctty,
+            )
+            self.master_fd = master_fd
+        except Exception:
+            os.close(master_fd)
+            raise
+        finally:
+            os.close(slave_fd)
+
+        try:
+            # Handle OpenSSH transport password prompt first, then ZD CLI login.
+            buf = ""
+            sent_transport_pw = False
+            start = time.time()
+            while time.time() - start < self.timeout:
+                chunk = self._recv_chunk(timeout=0.2)
+                if chunk:
+                    buf += chunk
+                    low = buf.lower()
+                    if "login:" in low:
+                        self._send_raw(self.username + "\n")
+                        self._until("Password:")
+                        self._send_raw(self.password + "\n")
+                        self._read_idle()
+                        self._send_raw("enable\n")
+                        self._until("#")
+                        return
+                    if not sent_transport_pw and "password:" in low:
+                        self._send_raw(self.password + "\n")
+                        sent_transport_pw = True
+                        buf = ""
+                elif self.proc.poll() is not None:
+                    raise RuntimeError(f"OpenSSH exited early (rc={self.proc.returncode})")
+            raise TimeoutError("Timed out waiting for Ruckus ZoneDirector login prompt")
+        except Exception:
+            self.logout()
+            raise
+
+    def _complete_cli_login(self):
         self._until("login:")
-        self.chan.send(self.username + "\n")
+        self._send_raw(self.username + "\n")
         self._until("Password:")
-        self.chan.send(self.password + "\n")
+        self._send_raw(self.password + "\n")
         self._read_idle()
-        self.chan.send("enable\n")
+        self._send_raw("enable\n")
         self._until("#")
 
+    def _send_raw(self, data):
+        if self.chan is not None:
+            self.chan.send(data)
+        elif self.master_fd is not None:
+            os.write(self.master_fd, data.encode("utf-8"))
+        else:
+            raise RuntimeError("shell not open")
+
+    def _recv_chunk(self, timeout=0.1):
+        if self.chan is not None:
+            if self.chan.recv_ready():
+                data = self.chan.recv(65535)
+                return data.decode("utf-8", errors="ignore") if data else ""
+            time.sleep(timeout)
+            return ""
+        if self.master_fd is not None:
+            ready, _, _ = select.select([self.master_fd], [], [], timeout)
+            if not ready:
+                return ""
+            try:
+                data = os.read(self.master_fd, 65535)
+            except OSError:
+                return ""
+            return data.decode("utf-8", errors="ignore") if data else ""
+        return ""
+
     def _until(self, marker, total=None):
-        buf = b""
+        buf = ""
         start = time.time()
         total = total or self.timeout
         while time.time() - start < total:
-            if self.chan.recv_ready():
-                data = self.chan.recv(65535)
-                if not data:
-                    break
-                buf += data
-                if marker in buf.decode(errors="ignore"):
+            chunk = self._recv_chunk(timeout=0.1)
+            if chunk:
+                buf += chunk
+                if marker in buf:
                     return
-            else:
-                time.sleep(0.1)
+            elif self.proc is not None and self.proc.poll() is not None:
+                break
 
     def _read_idle(self, idle=2.0):
-        buf = b""
+        buf = ""
         last = time.time()
         start = time.time()
         total = max(self.timeout * 4, idle + 5)
         while time.time() - start < total:
-            if self.chan.recv_ready():
-                data = self.chan.recv(65535)
-                if not data:
-                    break
-                buf += data
+            chunk = self._recv_chunk(timeout=0.1)
+            if chunk:
+                buf += chunk
                 last = time.time()
             else:
+                if self.proc is not None and self.proc.poll() is not None:
+                    break
                 if time.time() - last > idle:
                     break
-                time.sleep(0.1)
-        return buf.decode(errors="ignore")
+        return buf
 
     def run(self, command):
-        if not self.chan:
+        if self.chan is None and self.master_fd is None:
             raise RuntimeError("shell not open")
-        self.chan.send(command + "\n")
+        self._send_raw(command + "\n")
         out = self._read_idle().replace("\r", "")
         lines = []
         for ln in out.splitlines():
@@ -107,13 +229,34 @@ class RuckusSession:
 
     def logout(self):
         try:
+            if self.master_fd is not None:
+                try:
+                    os.write(self.master_fd, b"quit\n")
+                except OSError:
+                    pass
+                try:
+                    os.close(self.master_fd)
+                except OSError:
+                    pass
+            if self.proc is not None:
+                try:
+                    self.proc.wait(timeout=2)
+                except Exception:
+                    try:
+                        self.proc.terminate()
+                        self.proc.wait(timeout=2)
+                    except Exception:
+                        self.proc.kill()
             if self.chan:
                 self.chan.close()
             if self.client:
                 self.client.close()
         except Exception:
             pass
-        self.chan = self.client = None
+        self.chan = None
+        self.client = None
+        self.master_fd = None
+        self.proc = None
 
 # ── parsers ──────────────────────────────────────────────────────────────────
 
@@ -213,8 +356,9 @@ def probe_ruckus(ip, retries=2, retry_delay=3):
                 "manufacturer": "Ruckus",
                 "firmware": info.get("version"),
             }
-        except Exception:
+        except Exception as exc:
             if attempt < retries: time.sleep(retry_delay); continue
+            record_probe_failure("Ruckus", ip, "no data", classify_error(exc))
             return None
         finally:
             try: sess.logout()
