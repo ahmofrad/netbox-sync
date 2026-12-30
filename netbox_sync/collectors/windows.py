@@ -17,21 +17,31 @@ _KB_RE = re.compile(r"^KB\d{6,8}$", re.IGNORECASE)
 
 _PS_INVENTORY_SCRIPT = r"""
 $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
-$os = Get-CimInstance Win32_OperatingSystem
-$cs = Get-CimInstance Win32_ComputerSystem
-$kbs = @(Get-HotFix -ErrorAction SilentlyContinue | Sort-Object -Property InstalledOn -Descending | Select-Object -First 30 -ExpandProperty HotFixID)
+$dom = ''
+try { $dom = [string](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters').Domain } catch {}
+$cbsKbs = @()
+try {
+  $rk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\Packages')
+  if ($rk) {
+    $found = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($n in $rk.GetSubKeyNames()) {
+      if ($n -match 'Package_for_RollupFix.*(KB\d{6,8})') {
+        [void]$found.Add($matches[1].ToUpper())
+      }
+    }
+    $rk.Close()
+    $cbsKbs = @($found | Sort-Object -Descending | Select-Object -First 30)
+  }
+} catch {}
 [ordered]@{
-  caption = [string]$os.Caption
   product_name = [string]$cv.ProductName
+  installation_type = [string]$cv.InstallationType
+  edition_id = [string]$cv.EditionID
   display_version = [string]$cv.DisplayVersion
   current_build = [string]$cv.CurrentBuild
   ubr = [int]$cv.UBR
-  os_version = [string]$os.Version
-  arch = [string]$os.OSArchitecture
-  domain = [string]$cs.Domain
-  part_of_domain = [bool]$cs.PartOfDomain
-  hostname = [string]$cs.Name
-  hotfixes = $kbs
+  domain = $dom
+  hotfixes = $cbsKbs
 } | ConvertTo-Json -Compress
 """
 
@@ -108,6 +118,38 @@ def detect_winrm_domain(ip, *, port=5985, timeout=4.0):
     return ""
 
 
+def _derive_windows_caption(build, installation_type, product_name, edition_id, display_version):
+    """Derive accurate OS caption from CurrentBuild + InstallationType.
+
+    Windows Server 2022 and Windows 11 famously retain stale ProductName values
+    in the registry ('Windows Server 2019' / 'Windows 10'), so build branch is
+    authoritative.
+    """
+    is_server = "server" in str(installation_type or "").lower() or "server" in str(edition_id or "").lower()
+    base = {
+        "14393": "Microsoft Windows Server 2016" if is_server else "Microsoft Windows 10",
+        "17763": "Microsoft Windows Server 2019" if is_server else "Microsoft Windows 10",
+        "19044": "Microsoft Windows 10",
+        "19045": "Microsoft Windows 10",
+        "20348": "Microsoft Windows Server 2022",
+        "22631": "Microsoft Windows 11",
+        "26100": "Microsoft Windows Server 2025" if is_server else "Microsoft Windows 11",
+        "26200": "Microsoft Windows 11",
+    }.get(str(build or "").strip())
+    if not base:
+        return str(product_name or "").strip()[:120]
+    edition = ""
+    ed_l = str(edition_id or "").lower()
+    if "datacenter" in ed_l:
+        edition = " Datacenter"
+    elif "standard" in ed_l:
+        edition = " Standard"
+    elif "enterprise" in ed_l:
+        edition = " Enterprise"
+    disp = f" ({display_version})" if display_version else ""
+    return f"{base}{edition}{disp}"[:120]
+
+
 def normalize_windows_payload(raw_json):
     """Validate and normalize PowerShell JSON payload into NetBox VM custom field values."""
     data = json.loads(raw_json) if isinstance(raw_json, str) else raw_json
@@ -121,7 +163,9 @@ def normalize_windows_payload(raw_json):
     if not _WINRM_BUILD_RE.match(os_build):
         return None
     raw_kbs = data.get("hotfixes") or []
-    if isinstance(raw_kbs, str):
+    if isinstance(raw_kbs, dict):
+        raw_kbs = []
+    elif isinstance(raw_kbs, str):
         raw_kbs = [raw_kbs]
     kbs = []
     seen = set()
@@ -130,7 +174,15 @@ def normalize_windows_payload(raw_json):
         if _KB_RE.match(norm) and norm not in seen:
             seen.add(norm)
             kbs.append(norm)
-    caption = str(data.get("caption") or data.get("product_name") or "").strip()[:120]
+    caption = str(data.get("caption") or "").strip()[:120]
+    if not caption:
+        caption = _derive_windows_caption(
+            build,
+            data.get("installation_type"),
+            data.get("product_name"),
+            data.get("edition_id"),
+            data.get("display_version"),
+        )
     domain = str(data.get("domain") or "").strip().lower()[:100]
     return {
         "win_os_caption": caption,
@@ -142,20 +194,29 @@ def normalize_windows_payload(raw_json):
 
 
 def _default_winrm_runner(ip, username, password, *, port=5985, timeout=20):
-    import winrm
-    sess = winrm.Session(
-        f"http://{ip}:{port}/wsman",
-        auth=(username, password),
-        transport="ntlm",
-        message_encryption="auto",
-        read_timeout_sec=timeout,
-        operation_timeout_sec=max(timeout - 5, 5),
+    """Execute read-only inventory via PowerShell Remoting (PSRP / Microsoft.PowerShell).
+
+    Using PSRP instead of winrs (shell/cmd) lets non-admin members of the
+    'Remote Management Users' group connect cleanly without Administrator rights.
+    """
+    from pypsrp.client import Client
+    client = Client(
+        ip,
+        username=username,
+        password=password,
+        ssl=False,
+        port=port,
+        auth="ntlm",
+        encryption="auto",
+        connection_timeout=min(timeout, 10),
+        read_timeout=timeout,
     )
-    res = sess.run_ps(_PS_INVENTORY_SCRIPT)
-    if res.status_code != 0:
-        err = res.std_err.decode("utf-8", errors="replace").strip()[:200]
-        raise RuntimeError(f"PowerShell exit {res.status_code}: {err}")
-    return res.std_out.decode("utf-8", errors="replace").strip()
+    out, streams, had_errors = client.execute_ps(_PS_INVENTORY_SCRIPT)
+    text = str(out or "").strip()
+    if not text and had_errors:
+        detail = str(streams.error[0])[:200] if getattr(streams, "error", None) else "PowerShell error"
+        raise RuntimeError(detail)
+    return text
 
 
 def _select_credential_candidates(detected_domain, domain_creds):
@@ -249,7 +310,8 @@ def collect_windows_vm_inventory(
             except Exception as exc:
                 msg = str(exc)
                 last_err = f"{type(exc).__name__}: {msg[:120]}"
-                if "credentials" in msg.lower() or "401" in msg or "unauthorized" in msg.lower():
+                low = msg.lower()
+                if "credentials" in low or "failed to authenticate" in low or "401" in low or "unauthorized" in low:
                     continue
                 return ("errors", vm, name, ip_str, None, last_err)
         return ("auth_failed", vm, name, ip_str, None, last_err or "HTTP 401")

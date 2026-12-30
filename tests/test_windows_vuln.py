@@ -22,6 +22,20 @@ def test_normalize_windows_payload_valid_and_invalid():
     assert out["win_os_caption"] == "Microsoft Windows Server 2022 Standard"
     assert out["win_domain"] == "snapp.net"
     assert out["win_hotfixes"] == "KB5046616,KB5045935"
+
+    # Stale registry ProductName on Server 2022 is corrected via CurrentBuild
+    stale = windows.normalize_windows_payload({
+        "product_name": "Windows Server 2019 Datacenter",
+        "installation_type": "Server",
+        "edition_id": "ServerDatacenter",
+        "display_version": "21H2",
+        "current_build": "20348",
+        "ubr": 2849,
+        "domain": "Snapp.Net",
+        "hotfixes": {},
+    })
+    assert stale["win_os_caption"] == "Microsoft Windows Server 2022 Datacenter (21H2)"
+    assert stale["win_hotfixes"] == ""
     assert windows.normalize_windows_payload({"current_build": "bad", "ubr": 1}) is None
 
 
