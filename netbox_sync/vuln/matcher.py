@@ -278,6 +278,23 @@ def correlate_advisory(advisory_ranges, fp, *, min_confidence="version_range"):
     for entry in advisory_ranges or ():
         if not isinstance(entry, dict) or not _match_vendor_product(entry, fp):
             continue
+        fixed_build = str(entry.get("fixed_build") or "").strip()
+        if fixed_build:
+            # Microsoft MSRC CVRF exact build/UBR + KB matching (zero guesswork).
+            f_norm = fixed_build.removeprefix("10.0.")
+            vm_m = re.match(r"^(\d{5})\.(\d+)$", str(fp.version or "").strip())
+            fx_m = re.match(r"^(\d{5})\.(\d+)$", f_norm)
+            if not vm_m or not fx_m:
+                continue
+            if vm_m.group(1) != fx_m.group(1):
+                continue
+            kb = str(entry.get("kb") or "").strip().upper()
+            installed_kbs = {str(k).upper() for k in (getattr(fp, "installed_kbs", ()) or ())}
+            if kb and kb in installed_kbs:
+                continue
+            if int(vm_m.group(2)) < int(fx_m.group(2)):
+                return True, "version_range"
+            continue
         exact_ver = str(entry.get("version") or "").strip()
         v_start_inc = str(entry.get("version_start_including") or "").strip()
         v_start_exc = str(entry.get("version_start_excluding") or "").strip()

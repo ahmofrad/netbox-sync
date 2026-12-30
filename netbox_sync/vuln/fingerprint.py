@@ -24,6 +24,7 @@ class DeviceFingerprint:
     cpe_prefix: str
     raw_label: str
     model_name: str = ""
+    installed_kbs: tuple = ()
 
 
 def extract_clean_version(raw, *, allow_major_only=False):
@@ -329,6 +330,44 @@ def fingerprint_vm(record):
                 version=ver,
                 cpe_prefix="cpe:2.3:a:cisco:secure_firewall_threat_defense",
                 raw_label=ftd_fw[:120],
+            ))
+    win_build = str(cf.get("win_os_build") or "").strip()
+    bm = re.match(r"^(\d{5})\.(\d+)$", win_build)
+    if bm:
+        branch = bm.group(1)
+        caption = str(cf.get("win_os_caption") or "").strip()
+        is_server = "server" in caption.lower()
+        product_map = {
+            "14393": "windows_server_2016" if is_server else "windows_10",
+            "17763": "windows_server_2019" if is_server else "windows_10",
+            "19044": "windows_10",
+            "19045": "windows_10",
+            "20348": "windows_server_2022",
+            "22631": "windows_11",
+            "26100": "windows_server_2025" if is_server else "windows_11",
+            "26200": "windows_11",
+        }
+        prod = product_map.get(branch)
+        if prod:
+            raw_kbs = str(cf.get("win_hotfixes") or "")
+            kbs = tuple(
+                k.strip().upper()
+                for k in raw_kbs.split(",")
+                if re.match(r"^KB\d{6,8}$", k.strip(), re.IGNORECASE)
+            )
+            out.append(DeviceFingerprint(
+                object_type="virtual_machine",
+                object_id=obj_id,
+                device_name=name,
+                device_ip=ip,
+                site_name=site,
+                family="windows",
+                vendor="microsoft",
+                product=prod,
+                version=win_build,
+                cpe_prefix=f"cpe:2.3:o:microsoft:{prod}",
+                raw_label=(caption or f"{prod} {win_build}")[:120],
+                installed_kbs=kbs,
             ))
     return out
 

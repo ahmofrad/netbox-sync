@@ -277,6 +277,49 @@ class VulnerabilityService:
         store = self.credential_store or CredentialStore()
         return store.decrypt_parts(source.credential.current_version)
 
+    def _load_windows_domain_credentials(self):
+        from .credentials import CredentialStore
+        from .models import SyncCredential
+
+        creds = {}
+        store = CredentialStore()
+        qs = SyncCredential.objects.filter(
+            kind="username_password",
+            name__icontains="Windows Domain",
+            current_version__isnull=False,
+        ).select_related("current_version")
+        for cr in qs:
+            try:
+                parts = store.decrypt_parts(cr.current_version)
+                uname = str(parts.get("username") or "").strip()
+                pw = str(parts.get("password") or "")
+                if not uname or not pw:
+                    continue
+                if "@" in uname:
+                    dom = uname.split("@", 1)[1].strip().lower()
+                elif "\\" in uname:
+                    dom = uname.split("\\", 1)[0].strip().lower()
+                else:
+                    m = re.search(r"\(([^)]+)\)", cr.name)
+                    dom = m.group(1).strip().lower() if m else cr.name.lower()
+                creds[dom] = (uname, pw)
+            except Exception:
+                continue
+        return creds
+
+    def _refresh_windows_vm_builds(self, vms, sources):
+        if not vms or not any(s.provider == "microsoft_msrc" for s in sources):
+            return None
+        try:
+            domain_creds = self._load_windows_domain_credentials()
+            if not domain_creds:
+                return None
+            from netbox_sync.collectors.windows import collect_windows_vm_inventory
+            return collect_windows_vm_inventory(vms, domain_creds)
+        except Exception as exc:
+            logger.warning("Windows WinRM refresh skipped: %s", sanitize_text(str(exc)))
+            return None
+
     def _resolve_proxy(self, source):
         """Return per-source proxy URL or global VulnerabilityState proxy with decrypted auth."""
         if source and source.proxy_url:
@@ -495,6 +538,28 @@ class VulnerabilityService:
             min_confidence = state.min_confidence or "version_range"
 
             devices, vms = self.inventory_fetcher()
+            sources = list(
+                VulnerabilitySource.objects.filter(enabled=True)
+                .select_related("credential", "credential__current_version")
+            )
+            win_stats = self._refresh_windows_vm_builds(vms, sources)
+            if win_stats and win_stats.get("verified"):
+                logger.info(
+                    "Windows WinRM inventory refreshed: verified=%d/%d auth_failed=%d skipped_non_domain=%d unreachable=%d",
+                    win_stats["verified"],
+                    win_stats["candidates"],
+                    win_stats["auth_failed"],
+                    win_stats["skipped_non_domain"],
+                    win_stats["unreachable"],
+                )
+            elif win_stats and win_stats.get("auth_failed"):
+                logger.warning(
+                    "Windows WinRM inventory: 0/%d verified (auth_failed=%d, skipped_non_domain=%d, unreachable=%d)",
+                    win_stats["candidates"],
+                    win_stats["auth_failed"],
+                    win_stats["skipped_non_domain"],
+                    win_stats["unreachable"],
+                )
             meta_by_obj = {}
             for d in devices:
                 oid = int(getattr(d, "id", 0) or 0)
@@ -517,10 +582,6 @@ class VulnerabilityService:
                 if fp.object_id
             }
 
-            sources = list(
-                VulnerabilitySource.objects.filter(enabled=True)
-                .select_related("credential", "credential__current_version")
-            )
             feeds_synced = 0
             feeds_failed = 0
             advisories_ingested = 0

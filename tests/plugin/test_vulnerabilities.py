@@ -697,9 +697,24 @@ def test_extended_vendor_and_os_feed_parsers(monkeypatch):
             if "paloaltonetworks" in url:
                 return FakeResp(json_data=[{"cve": ["CVE-2024-3400"], "baseScore": 10.0, "title": "PAN-OS RCE"}])
             if "microsoft" in url and "updates" in url:
-                return FakeResp(json_data={"value": [{"DocumentUrl": "https://api.msrc.microsoft.com/cvrf/doc1", "InitialReleaseDate": "2026-12-10"}]})
+                return FakeResp(json_data={"value": [{"ID": "2026-Dec", "CvrfUrl": "https://api.msrc.microsoft.com/cvrf/doc1", "InitialReleaseDate": "2026-12-08T08:00:00Z"}]})
             if "cvrf/doc1" in url:
-                return FakeResp(json_data={"Vulnerability": [{"CVE": "CVE-2026-2001", "Title": {"Value": "Win Server RCE"}}]})
+                return FakeResp(json_data={
+                    "ProductTree": {"FullProductName": [{"ProductID": "11923", "Value": "Windows Server 2022"}]},
+                    "Vulnerability": [{
+                        "CVE": "CVE-2026-2001",
+                        "Title": {"Value": "Win Server RCE"},
+                        "CVSSScoreSets": [{"BaseScore": 8.8, "ProductID": ["11923"]}],
+                        "Threats": [{"Type": 3, "Description": {"Value": "Critical"}, "ProductID": ["11923"]}],
+                        "Remediations": [{
+                            "Type": 2,
+                            "SubType": "Security Update",
+                            "Description": {"Value": "5143584"},
+                            "FixedBuild": "10.0.20348.6019",
+                            "ProductID": ["11923"],
+                        }],
+                    }],
+                })
             if "redhat" in url:
                 return FakeResp(json_data=[{"CVE": "CVE-2026-3001", "cvss3_score": "7.8", "bugzilla_description": "Kernel bug"}])
             if "ubuntu" in url:

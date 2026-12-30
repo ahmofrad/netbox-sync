@@ -798,42 +798,171 @@ def fetch_ubiquiti_sec(url, *, api_key="", verify_tls=True, proxy_url="", timeou
     )
 
 
-def fetch_microsoft_msrc(url, *, verify_tls=True, proxy_url="", timeout=25):
-    """Fetch recent Microsoft MSRC CVRF updates for Windows Server VMs."""
+_MSRC_MONTHLY_ID_RE = re.compile(r"^\d{4}-[A-Z][a-z]{2}$")
+_MSRC_KB_RE = re.compile(r"^(?:KB)?(\d{6,8})$", re.IGNORECASE)
+_MSRC_PRODUCT_PATTERNS = (
+    (re.compile(r"^Windows Server 2016\b", re.I), "windows_server_2016", "14393"),
+    (re.compile(r"^Windows Server 2019\b", re.I), "windows_server_2019", "17763"),
+    (re.compile(r"^Windows Server 2022\b", re.I), "windows_server_2022", "20348"),
+    (re.compile(r"^Windows Server 2025\b", re.I), "windows_server_2025", "26100"),
+    (re.compile(r"^Windows 10 Version 1607\b", re.I), "windows_10", "14393"),
+    (re.compile(r"^Windows 10 Version 1809\b", re.I), "windows_10", "17763"),
+    (re.compile(r"^Windows 10 Version 21H2\b", re.I), "windows_10", "19044"),
+    (re.compile(r"^Windows 10 Version 22H2\b", re.I), "windows_10", "19045"),
+    (re.compile(r"^Windows 11 Version 23H2\b", re.I), "windows_11", "22631"),
+    (re.compile(r"^Windows 11 Version 24H2\b", re.I), "windows_11", "26100"),
+    (re.compile(r"^Windows 11 Version 25H2\b", re.I), "windows_11", "26200"),
+)
+_MSRC_SEV_MAP = {
+    "critical": "critical",
+    "important": "high",
+    "moderate": "medium",
+    "low": "low",
+}
+
+
+def _msrc_pid_map(product_tree):
+    """Map MSRC ProductID -> (product_slug, build_branch) for supported x64 Windows OSes."""
+    mapping = {}
+    for item in (product_tree or {}).get("FullProductName") or ():
+        pid = str(item.get("ProductID") or "").strip()
+        label = str(item.get("Value") or "").strip()
+        if not pid or not label:
+            continue
+        if any(skip in label for skip in ("ARM64", "32-bit", "Hotpatch")):
+            continue
+        for regex, prod, branch in _MSRC_PRODUCT_PATTERNS:
+            if regex.search(label):
+                mapping[pid] = (prod, branch)
+                break
+    return mapping
+
+
+def fetch_microsoft_msrc(url, *, verify_tls=True, proxy_url="", timeout=45, months=6):
+    """Fetch recent monthly Microsoft MSRC CVRF v3.0 documents with exact FixedBuild + KB bounds."""
     s = _session(verify_tls, proxy_url)
     base = url or DEFAULT_FEED_URLS["microsoft_msrc"]
     resp = s.get(base, headers={"Accept": "application/json"}, timeout=timeout)
     resp.raise_for_status()
-    updates = (resp.json().get("value") or [])[-2:]
-    records = []
-    for upd in updates:
-        doc_url = upd.get("DocumentUrl") or ""
+    all_updates = resp.json().get("value") or []
+    monthly = sorted(
+        [u for u in all_updates if _MSRC_MONTHLY_ID_RE.match(str(u.get("ID") or ""))],
+        key=lambda x: str(x.get("InitialReleaseDate") or ""),
+        reverse=True,
+    )
+    selected = monthly[:max(int(months or 6), 1)]
+    if not selected:
+        return [], datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    by_cve = {}
+    for upd in selected:
+        doc_url = upd.get("CvrfUrl") or upd.get("DocumentUrl") or ""
         if not doc_url:
             continue
         doc = s.get(doc_url, headers={"Accept": "application/json"}, timeout=timeout)
         if doc.status_code != 200:
             continue
         body = doc.json()
-        for v in (body.get("Vulnerability") or [])[:150]:
+        pid_map = _msrc_pid_map(body.get("ProductTree"))
+        if not pid_map:
+            continue
+        pub_at = str(upd.get("InitialReleaseDate") or "")
+        for v in body.get("Vulnerability") or ():
             cve = str(v.get("CVE") or "").strip().upper()
             if not cve:
                 continue
-            title = (v.get("Title") or {}).get("Value") or ""
-            records.append(AdvisoryRecord(
-                cve_id=cve,
-                severity="high",
-                published_at=str(upd.get("InitialReleaseDate") or ""),
-                summary=str(title)[:1000],
-                reference_url=f"https://msrc.microsoft.com/update-guide/vulnerability/{cve}",
-                affected_ranges=[
-                    {"vendor": "microsoft", "product": "windows_server_2022", "os_level": True},
-                    {"vendor": "microsoft", "product": "windows_server_2019", "os_level": True},
-                    {"vendor": "microsoft", "product": "windows_server_2016", "os_level": True},
-                    {"vendor": "microsoft", "product": "windows_server_2025", "os_level": True},
-                ],
-                provider="microsoft_msrc",
-            ))
-    return records, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            ranges = []
+            seen_ranges = set()
+            matched_pids = set()
+            for rem in v.get("Remediations") or ():
+                if rem.get("Type") != 2:
+                    continue
+                if "hotpatch" in str(rem.get("SubType") or "").lower():
+                    continue
+                fixed_raw = str(rem.get("FixedBuild") or "").strip().removeprefix("10.0.")
+                if not re.match(r"^\d{5}\.\d+$", fixed_raw):
+                    continue
+                fix_branch = fixed_raw.split(".", 1)[0]
+                desc = str((rem.get("Description") or {}).get("Value") or "").strip()
+                kb_m = _MSRC_KB_RE.match(desc)
+                kb = f"KB{kb_m.group(1)}" if kb_m else ""
+                for pid in rem.get("ProductID") or ():
+                    pid_s = str(pid)
+                    if pid_s not in pid_map:
+                        continue
+                    prod, branch = pid_map[pid_s]
+                    if fix_branch != branch:
+                        continue
+                    matched_pids.add(pid_s)
+                    rkey = (prod, fixed_raw, kb)
+                    if rkey in seen_ranges:
+                        continue
+                    seen_ranges.add(rkey)
+                    ranges.append({
+                        "vendor": "microsoft",
+                        "product": prod,
+                        "fixed_build": fixed_raw,
+                        "kb": kb,
+                    })
+            if not ranges:
+                continue
+            best_score = None
+            for cs in v.get("CVSSScoreSets") or ():
+                cs_pids = {str(p) for p in (cs.get("ProductID") or ())}
+                if cs_pids and matched_pids and not (cs_pids & matched_pids):
+                    continue
+                try:
+                    sc = float(cs.get("BaseScore"))
+                except (TypeError, ValueError):
+                    continue
+                if best_score is None or sc > best_score:
+                    best_score = sc
+            sev = ""
+            for th in v.get("Threats") or ():
+                if th.get("Type") != 3:
+                    continue
+                th_pids = {str(p) for p in (th.get("ProductID") or ())}
+                if th_pids and matched_pids and not (th_pids & matched_pids):
+                    continue
+                raw_sev = str((th.get("Description") or {}).get("Value") or "").strip().lower()
+                mapped = _MSRC_SEV_MAP.get(raw_sev)
+                if mapped:
+                    sev = mapped
+                    break
+            final_sev = normalize_severity(best_score, sev or "high")
+            title = str((v.get("Title") or {}).get("Value") or "").strip()[:1000]
+            if cve in by_cve:
+                existing = by_cve[cve]
+                exist_keys = {(r["product"], r["fixed_build"], r.get("kb", "")) for r in existing.affected_ranges}
+                merged = list(existing.affected_ranges)
+                for r in ranges:
+                    rk = (r["product"], r["fixed_build"], r.get("kb", ""))
+                    if rk not in exist_keys:
+                        merged.append(r)
+                        exist_keys.add(rk)
+                new_score = max(x for x in (existing.cvss_score, best_score) if x is not None) if (existing.cvss_score is not None or best_score is not None) else None
+                by_cve[cve] = AdvisoryRecord(
+                    cve_id=cve,
+                    cvss_score=new_score,
+                    severity=normalize_severity(new_score, final_sev or existing.severity),
+                    published_at=existing.published_at or pub_at,
+                    summary=existing.summary or title,
+                    reference_url=existing.reference_url,
+                    affected_ranges=merged,
+                    provider="microsoft_msrc",
+                )
+            else:
+                by_cve[cve] = AdvisoryRecord(
+                    cve_id=cve,
+                    cvss_score=best_score,
+                    severity=final_sev,
+                    published_at=pub_at,
+                    summary=title,
+                    reference_url=f"https://msrc.microsoft.com/update-guide/vulnerability/{cve}",
+                    affected_ranges=ranges,
+                    provider="microsoft_msrc",
+                )
+    return list(by_cve.values()), datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def fetch_redhat_sec(url, *, verify_tls=True, proxy_url="", timeout=25):
