@@ -26,6 +26,12 @@ _OXIDIZED_PLATFORMS = frozenset({
     "FortiWeb",
     "Brocade Fabric OS",
     "Ruckus ZoneDirector",
+    "UniFi OS",
+})
+
+_NATIVE_BACKUP_PLATFORMS = frozenset({
+    "Ruckus ZoneDirector",
+    "UniFi OS",
 })
 
 
@@ -47,7 +53,7 @@ def _render_oxidized_panel(extension):
         return ""
     group = _oxidized_group(getattr(getattr(obj, "site", None), "name", ""))
     native_latest = None
-    if platform_name == "Ruckus ZoneDirector" and getattr(user, "is_superuser", False):
+    if platform_name in _NATIVE_BACKUP_PLATFORMS and getattr(user, "is_superuser", False):
         entries = list_native_backups(controller_filter=name)
         if entries and entries[0].get("latest"):
             native_latest = entries[0]["latest"]

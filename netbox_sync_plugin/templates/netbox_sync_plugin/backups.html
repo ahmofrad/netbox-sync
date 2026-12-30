@@ -154,12 +154,12 @@
   </section>
 
   {% if is_superuser %}
-  <!-- Superuser-only Native Ruckus ZoneDirector .bak Backups -->
+  <!-- Superuser-only Native Controller Backups (.bak / .unf) -->
   <section class="nbx-card nbx-card--flush" aria-label="Native Controller Backups">
     <div class="nbx-card-header">
       <div>
-        <h2>Native Controller Backups (.bak)</h2>
-        <p class="nbx-card-sub">Full one-click-restorable Ruckus ZoneDirector backups (superuser only &middot; saved daily &middot; SHA-256 deduplicated).</p>
+        <h2>Native Controller Backups (.bak / .unf)</h2>
+        <p class="nbx-card-sub">Full one-click-restorable Ruckus ZoneDirector and UniFi OS backups (superuser only &middot; saved daily &middot; SHA-256 deduplicated).</p>
       </div>
       <span class="nbx-pill nbx-pill--warn">Superuser only</span>
     </div>
@@ -180,7 +180,10 @@
         <tbody>
           {% for entry in native_backups %}
             <tr>
-              <td><strong>{{ entry.controller }}</strong></td>
+              <td>
+                <strong>{{ entry.controller }}</strong>
+                <span style="font-size:0.72rem; color:var(--nbx-muted); margin-left:0.35rem;">{{ entry.vendor }}</span>
+              </td>
               <td class="nbx-mono">{% if entry.latest %}{{ entry.latest.filename }}{% else %}-{% endif %}</td>
               <td class="nbx-mono">{% if entry.latest %}{{ entry.latest.size_label }}{% else %}-{% endif %}</td>
               <td class="nbx-mono" style="font-size:0.74rem; color:var(--nbx-muted);">{% if entry.latest %}{{ entry.latest.saved_at }}{% else %}-{% endif %}</td>
@@ -193,7 +196,7 @@
               </td>
               <td>
                 {% if entry.latest %}
-                  <a href="{% url 'plugins:netbox_sync_plugin:backups_native_download' entry.controller entry.latest.filename %}" class="nbx-btn nbx-btn--sm">Download .bak</a>
+                  <a href="{% url 'plugins:netbox_sync_plugin:backups_native_download' entry.controller entry.latest.filename %}" class="nbx-btn nbx-btn--sm">Download {{ entry.latest.ext }}</a>
                 {% else %}
                   <span style="color:var(--nbx-muted); font-size:0.75rem;">Pending</span>
                 {% endif %}

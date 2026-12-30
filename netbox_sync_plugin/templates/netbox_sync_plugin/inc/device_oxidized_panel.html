@@ -15,7 +15,7 @@
     </a>
     {% if native_latest %}
       <a href="{% url 'plugins:netbox_sync_plugin:backups_native_download' native_latest.controller native_latest.filename %}" class="btn btn-sm btn-outline-warning" title="Full restorable backup (superuser only) &mdash; {{ native_latest.saved_at }}">
-        Download .bak ({{ native_latest.size_label }})
+        Download {{ native_latest.ext }} ({{ native_latest.size_label }})
       </a>
     {% endif %}
   </div>

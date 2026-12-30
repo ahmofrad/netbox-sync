@@ -311,6 +311,14 @@ def test_native_backups_listing_and_safe_download(tmp_path):
          patch("netbox_sync_plugin.backups_views.list_native_backups", return_value=entries), \
          patch("netbox_sync_plugin.vuln_access.can_view_findings", return_value=True):
         a_html = admin.get(dash_url).content.decode("utf-8")
-        assert "Native Controller Backups (.bak)" in a_html
+        assert "Native Controller Backups (.bak / .unf)" in a_html
         assert bak_file.name in a_html
         assert "deadbeef1234" in a_html
+        assert "Download .bak" in a_html
+
+    # Also verify .unf native backup resolves cleanly
+    unf_dir = tmp_path / "unifi-172-31-5-67"
+    unf_dir.mkdir()
+    unf_file = unf_dir / "unifi_10.6.106_20261230.unf"
+    unf_file.write_bytes(b"UNF_BINARY_DATA" * 64)
+    assert backups_service.resolve_native_backup_path("unifi-172-31-5-67", unf_file.name, base_dir=tmp_path) == unf_file.resolve()

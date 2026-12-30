@@ -61,8 +61,8 @@ def test_credentials_list_add_and_write_only_edit(admin_client):
     assert b"Server administrators" in response.content
     assert b"synthetic-user" not in response.content and b"synthetic-pass" not in response.content
     response = admin_client.get(url("credential_edit", credential.uuid))
-    assert b"synthetic-user" not in response.content and b"synthetic-pass" not in response.content
-    assert b"Retain the current write-only values" in response.content
+    assert b"synthetic-user" in response.content and b"synthetic-pass" not in response.content
+    assert b"Retain the current write-only password" in response.content
     response = post(admin_client, url("credential_edit", credential.uuid), {
         "name": "Server administrators renamed", "kind": "username_password", "username": "", "password": ""})
     assert response.status_code == 200
@@ -156,7 +156,7 @@ def test_partial_secret_edit_and_invalid_username_response_are_safe(admin_client
         "password": "sensitive-submitted-pass", "confirm": "yes"})
     assert response.status_code == 200
     content = response.content.decode()
-    assert "sensitive-submitted-user" not in content and "sensitive-submitted-pass" not in content
+    assert "sensitive-submitted-user" in content and "sensitive-submitted-pass" not in content
 
 
 def test_out_of_range_address_row_is_rejected(configured_client):
@@ -384,6 +384,25 @@ def test_rotation_requires_confirmation_and_preserves_versions(admin_client):
     credential.refresh_from_db()
     assert credential.current_version != previous
     assert CredentialStore().decrypt_parts(previous)["password"] == "old"
+
+
+def test_credential_edit_shows_username_but_not_password(admin_client):
+    credential = CredentialStore().replace_parts("UniFiTest", "username_password",
+                                                {"username": "netbox", "password": "top-secret-password"},
+                                                admin_client.user)
+    edit_url = url("credential_edit", credential.uuid)
+    resp = admin_client.get(edit_url)
+    assert resp.status_code == 200
+    html = resp.content.decode("utf-8")
+    assert 'value="netbox"' in html
+    assert "top-secret-password" not in html
+    # Rename-only save retains existing secret version
+    original_ver = credential.current_version
+    r_save = post(admin_client, edit_url, {"name": "UniFiRenamed", "username": "netbox", "password": "", "confirm": "yes"})
+    assert r_save.status_code == 302
+    credential.refresh_from_db()
+    assert credential.name == "UniFiRenamed"
+    assert credential.current_version == original_ver
 
 
 def test_non_superuser_cannot_view_or_write_objects(db, django_user_model):

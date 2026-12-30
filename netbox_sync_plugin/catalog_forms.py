@@ -35,28 +35,38 @@ class CredentialForm(forms.Form):
     kind = forms.ChoiceField(label="Type", choices=CREDENTIAL_KINDS)
     username = forms.CharField(
         label="Username", required=False, max_length=200,
-        widget=WriteOnlyPasswordInput(attrs={"autocomplete": "off"}))
+        widget=forms.TextInput(attrs={"autocomplete": "off"}))
     password = secret_field()
     value = secret_field()
 
     def __init__(self, *args, instance=None, rotating=False, **kwargs):
         self.instance = instance
         self.rotating = rotating
+        self.existing_username = ""
         if instance is not None:
-            kwargs["initial"] = {**kwargs.get("initial", {}),
-                                 "name": instance.name, "kind": instance.kind}
+            init = {**kwargs.get("initial", {}), "name": instance.name, "kind": instance.kind}
+            if instance.kind == "username_password" and getattr(instance, "current_version_id", None):
+                try:
+                    from .credentials import CredentialStore
+                    parts = CredentialStore().decrypt_parts(instance.current_version)
+                    self.existing_username = str(parts.get("username") or "")
+                    init["username"] = self.existing_username
+                except Exception:
+                    self.existing_username = ""
+            kwargs["initial"] = init
         super().__init__(*args, **kwargs)
         if instance and not rotating:
             self.fields["kind"].disabled = True
-            self.fields["password"].help_text = "Retain the current write-only values when left blank."
+            self.fields["password"].help_text = "Retain the current write-only password when left blank."
+            if instance.kind == "username_password":
+                self.fields["username"].help_text = "Shown for clarity; enter a password below if you change the username."
         if rotating:
             self.fields["name"].disabled = True
             self.fields["kind"].disabled = True
             self.fields["username"].required = instance.kind == "username_password"
             self.fields["password"].required = instance.kind == "username_password"
             self.fields["value"].required = instance.kind != "username_password"
-            self.fields["username"].initial = None
-            self.fields["username"].help_text = "Enter the replacement username; existing values are write-only."
+            self.fields["username"].help_text = "Enter the replacement username; password stays write-only."
 
     def clean_name(self):
         name = self.cleaned_data["name"].strip()
@@ -76,12 +86,18 @@ class CredentialForm(forms.Form):
         if not kind:
             return cleaned
         if kind == "username_password":
-            if self.instance and not self.rotating and bool(cleaned.get("username")) != bool(
-                    cleaned.get("password")):
-                self.add_error(None, "Enter both username and password to replace this credential.")
-            if not cleaned.get("username") and (not self.instance or self.rotating):
+            uname = (cleaned.get("username") or "").strip()
+            pw = cleaned.get("password") or ""
+            if self.instance and not self.rotating:
+                if pw and not uname:
+                    self.add_error("username", "Enter a username.")
+                elif not pw and uname and uname != self.existing_username:
+                    self.add_error("password", "Enter the password to replace this credential.")
+                elif not pw and not uname and self.existing_username:
+                    cleaned["username"] = self.existing_username
+            if not uname and (not self.instance or self.rotating):
                 self.add_error("username", "Enter a username.")
-            if not cleaned.get("password") and (not self.instance or self.rotating):
+            if not pw and (not self.instance or self.rotating):
                 self.add_error("password", "Enter a password.")
             if cleaned.get("value"):
                 self.add_error("value", "Use username and password for this credential type.")
@@ -96,8 +112,12 @@ class CredentialForm(forms.Form):
     def changed_secret(self):
         kind = self.cleaned_data["kind"]
         if kind == "username_password":
-            return (self.cleaned_data.get("username") or self.cleaned_data.get("password")), {
-                "username": self.cleaned_data["username"], "password": self.cleaned_data["password"]}
+            uname = (self.cleaned_data.get("username") or "").strip()
+            pw = self.cleaned_data.get("password") or ""
+            changed = bool(pw) or (not self.instance and bool(uname)) or (
+                self.rotating and bool(uname)
+            )
+            return changed, {"username": uname, "password": pw}
         return bool(self.cleaned_data.get("value")), {"value": self.cleaned_data["value"]}
 
 
