@@ -528,6 +528,7 @@ class CiscoSwitchSession:
             "-o", "HostKeyAlgorithms=+ssh-rsa",
             "-o", "PubkeyAcceptedAlgorithms=+ssh-rsa",
             "-o", "Ciphers=+aes128-cbc,aes256-cbc,3des-cbc",
+            "-o", "MACs=+hmac-sha1,hmac-sha1-96",
             "-o", "StrictHostKeyChecking=no",
             "-o", "UserKnownHostsFile=/dev/null",
             "-o", "LogLevel=ERROR",
@@ -564,6 +565,11 @@ class CiscoSwitchSession:
                     buf += chunk
                     cleaned = _ANSI_RE.sub("", buf)
                     low = cleaned.lower()
+                    if "invalid key length" in low:
+                        raise RuntimeError(
+                            f"Legacy RSA host key too short on {self.ip} "
+                            "(run 'crypto key generate rsa modulus 2048')"
+                        )
                     if "permission denied" in low or "authentication failed" in low:
                         raise RuntimeError(f"Authentication failed on {self.ip}")
                     if not sent_pw and re.search(r"password:\s*$", low):
@@ -580,6 +586,11 @@ class CiscoSwitchSession:
                             self._read_until_prompt(timeout=min(self.timeout, 15))
                             return
                 elif self.proc.poll() is not None:
+                    if "invalid key length" in _ANSI_RE.sub("", buf).lower():
+                        raise RuntimeError(
+                            f"Legacy RSA host key too short on {self.ip} "
+                            "(run 'crypto key generate rsa modulus 2048')"
+                        )
                     raise RuntimeError(f"OpenSSH exited early ({self.proc.returncode}) on {self.ip}")
             raise TimeoutError(f"timed out logging into {self.ip} via OpenSSH fallback")
         except Exception:
