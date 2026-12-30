@@ -14,6 +14,7 @@ _MODEL_LABELS = {
     "IOS": "Cisco IOS / IOS-XE",
     "FortiOS": "FortiOS / FortiWeb",
     "FabricOS": "Brocade Fabric OS",
+    "RuckusZD": "Ruckus ZoneDirector",
 }
 
 

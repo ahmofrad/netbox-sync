@@ -24,6 +24,7 @@ _OXIDIZED_PLATFORMS = frozenset({
     "FortiOS",
     "FortiWeb",
     "Brocade Fabric OS",
+    "Ruckus ZoneDirector",
 })
 
 
