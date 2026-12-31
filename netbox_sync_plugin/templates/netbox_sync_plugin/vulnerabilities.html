@@ -16,8 +16,7 @@
       data-has-active="{% if active_scan %}1{% else %}0{% endif %}"
       data-latest-scan-id="{% if latest_scan %}{{ latest_scan.pk }}{% endif %}"
       data-latest-scan-status="{% if latest_scan %}{{ latest_scan.status }}{% endif %}"
-      data-active-vtab="{{ active_vtab|default:'findings' }}"
-      data-filter-kind="{{ filter_kind|default:'all' }}">
+      data-active-vtab="{{ active_vtab|default:'findings' }}">
 
   {% include "netbox_sync_plugin/control_center_shell.html" %}
 
@@ -63,7 +62,7 @@
     <div class="vuln-subtabs" role="tablist" aria-label="Vulnerability Views">
       <button type="button" role="tab" class="vuln-subtab{% if active_vtab == 'findings' %} is-active{% endif %}" data-vtab="findings">
         Findings Explorer
-        <span class="nbx-tab-badge" id="badge-all-open">{{ all_open_total }}</span>
+        <span class="nbx-tab-badge">{{ open_total }}</span>
       </button>
       {% if is_superuser %}
         <button type="button" role="tab" class="vuln-subtab{% if active_vtab == 'feeds' %} is-active{% endif %}" data-vtab="feeds">
@@ -95,94 +94,6 @@
 
   <!-- SUB-VIEW 1: FINDINGS EXPLORER -->
   <section id="vpane-findings" data-vpane="findings" class="{% if active_vtab != 'findings' %}is-hidden{% endif %}" style="display: grid; gap: 1rem;">
-    <div class="vuln-scope-bar">
-      <nav class="vuln-scope-tabs" aria-label="Asset Scope">
-        <a href="?vtab=findings&amp;kind=all&amp;status={{ filter_status|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;q={{ filter_q|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}"
-           class="vuln-scope-tab{% if filter_kind == 'all' %} is-active{% endif %}">
-          All Assets <span class="nbx-tab-badge" id="scope-all-count">{{ all_summary.total }}</span>
-        </a>
-        <a href="?vtab=findings&amp;kind=device&amp;status={{ filter_status|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;q={{ filter_q|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}"
-           class="vuln-scope-tab{% if filter_kind == 'device' %} is-active{% endif %}">
-          Network &amp; Infra Devices <span class="nbx-tab-badge" id="scope-device-count">{{ device_summary.total }}</span>
-        </a>
-        <a href="?vtab=findings&amp;kind=vm&amp;status={{ filter_status|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;q={{ filter_q|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}"
-           class="vuln-scope-tab{% if filter_kind == 'vm' %} is-active{% endif %}">
-          Windows VMs <span class="nbx-tab-badge" id="scope-vm-count">{{ vm_summary.total }}</span>
-        </a>
-      </nav>
-    </div>
-
-    <section class="vuln-split-grid" aria-label="Device and Windows VM Summary Split">
-      <a href="?vtab=findings&amp;kind=device&amp;status={{ filter_status|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;q={{ filter_q|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}"
-         class="vuln-split-card{% if filter_kind == 'device' %} is-active{% endif %}">
-        <div class="vuln-split-head">
-          <div>
-            <div class="vuln-split-eyebrow">Network &amp; Infra Devices</div>
-            <div class="vuln-split-metric">
-              <strong id="split-device-open" class="nbx-mono">{{ device_summary.total }}</strong>
-              <span class="vuln-split-meta">open across <strong class="nbx-mono">{{ device_summary.assets }}</strong> devices</span>
-            </div>
-          </div>
-          <span id="split-device-kev" class="vuln-kev-badge">{{ device_summary.kev }} KEV</span>
-        </div>
-        <div class="vuln-sev-bar" aria-label="Device severity distribution">
-          {% if device_summary.pct_critical %}<div class="vuln-sev-seg--crit" style="width: {{ device_summary.pct_critical }}%;" title="Critical: {{ device_summary.critical }}"></div>{% endif %}
-          {% if device_summary.pct_high %}<div class="vuln-sev-seg--high" style="width: {{ device_summary.pct_high }}%;" title="High: {{ device_summary.high }}"></div>{% endif %}
-          {% if device_summary.pct_medium %}<div class="vuln-sev-seg--med" style="width: {{ device_summary.pct_medium }}%;" title="Medium: {{ device_summary.medium }}"></div>{% endif %}
-          {% if device_summary.pct_low %}<div class="vuln-sev-seg--low" style="width: {{ device_summary.pct_low }}%;" title="Low: {{ device_summary.low }}"></div>{% endif %}
-        </div>
-        <div class="vuln-sev-legend nbx-mono">
-          <span><span class="vuln-sev-dot vuln-sev-seg--crit"></span>Crit {{ device_summary.critical }}</span>
-          <span><span class="vuln-sev-dot vuln-sev-seg--high"></span>High {{ device_summary.high }}</span>
-          <span><span class="vuln-sev-dot vuln-sev-seg--med"></span>Med {{ device_summary.medium }}</span>
-          <span><span class="vuln-sev-dot vuln-sev-seg--low"></span>Low {{ device_summary.low }}</span>
-        </div>
-        {% if device_summary.vendors %}
-          <div class="vuln-split-vendors">
-            {% for vb in device_summary.vendors|slice:":6" %}
-              <span class="vuln-split-tag nbx-mono">{{ vb.vendor|title }} {{ vb.total }}</span>
-            {% endfor %}
-          </div>
-        {% endif %}
-      </a>
-
-      <a href="?vtab=findings&amp;kind=vm&amp;status={{ filter_status|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;q={{ filter_q|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}"
-         class="vuln-split-card{% if filter_kind == 'vm' %} is-active{% endif %}">
-        <div class="vuln-split-head">
-          <div>
-            <div class="vuln-split-eyebrow">Windows VMs (WinRM Verified)</div>
-            <div class="vuln-split-metric">
-              <strong id="split-vm-open" class="nbx-mono">{{ vm_summary.total }}</strong>
-              <span class="vuln-split-meta">
-                open across <strong class="nbx-mono">{{ vm_summary.assets }}</strong>{% if verified_windows_total is not None %} / <span class="nbx-mono">{{ verified_windows_total }}</span>{% endif %} VMs
-              </span>
-            </div>
-          </div>
-          <span id="split-vm-kev" class="vuln-kev-badge">{{ vm_summary.kev }} KEV</span>
-        </div>
-        <div class="vuln-sev-bar" aria-label="Windows VM severity distribution">
-          {% if vm_summary.pct_critical %}<div class="vuln-sev-seg--crit" style="width: {{ vm_summary.pct_critical }}%;" title="Critical: {{ vm_summary.critical }}"></div>{% endif %}
-          {% if vm_summary.pct_high %}<div class="vuln-sev-seg--high" style="width: {{ vm_summary.pct_high }}%;" title="High: {{ vm_summary.high }}"></div>{% endif %}
-          {% if vm_summary.pct_medium %}<div class="vuln-sev-seg--med" style="width: {{ vm_summary.pct_medium }}%;" title="Medium: {{ vm_summary.medium }}"></div>{% endif %}
-          {% if vm_summary.pct_low %}<div class="vuln-sev-seg--low" style="width: {{ vm_summary.pct_low }}%;" title="Low: {{ vm_summary.low }}"></div>{% endif %}
-        </div>
-        <div class="vuln-sev-legend nbx-mono">
-          <span><span class="vuln-sev-dot vuln-sev-seg--crit"></span>Crit {{ vm_summary.critical }}</span>
-          <span><span class="vuln-sev-dot vuln-sev-seg--high"></span>High {{ vm_summary.high }}</span>
-          {% if patched_windows_count is not None %}
-            <span style="color: var(--nbx-ok);">{{ patched_windows_count }} VMs patched (0 CVEs)</span>
-          {% endif %}
-        </div>
-        <div class="vuln-split-vendors">
-          {% for vb in vm_summary.vendors|slice:":6" %}
-            <span class="vuln-split-tag nbx-mono">{{ vb.vendor|title }} {{ vb.total }}</span>
-          {% empty %}
-            <span class="vuln-split-tag nbx-mono">No open VM CVEs</span>
-          {% endfor %}
-        </div>
-      </a>
-    </section>
-
     <section class="sync-kpi-grid" aria-label="Vulnerability Summary">
       <div class="sync-kpi-card">
         <div class="sync-kpi-label">Critical / KEV Open</div>
@@ -192,7 +103,7 @@
         </div>
       </div>
       <div class="sync-kpi-card">
-        <div class="sync-kpi-label">Open Findings{% if filter_kind == 'device' %} (Devices){% elif filter_kind == 'vm' %} (VMs){% else %} Total{% endif %}</div>
+        <div class="sync-kpi-label">Open Findings Total</div>
         <div class="sync-kpi-value">
           <strong id="kpi-open">{{ open_total }}</strong>
           <span id="kpi-high" class="nbx-pill nbx-pill--warn">{{ high_count }} High</span>
@@ -206,11 +117,11 @@
         </div>
       </div>
       <div class="sync-kpi-card">
-        <div class="sync-kpi-label">{% if filter_kind == 'all' %}Queue Split{% else %}Share of Open Queue{% endif %}</div>
+        <div class="sync-kpi-label">Advisory Feeds</div>
         <div class="sync-kpi-value">
-          <strong>{{ scope_share_pct }}%</strong>
-          <span class="nbx-pill nbx-pill--muted">
-            {% if filter_kind == 'all' %}{{ device_share_pct }}% Dev / {{ vm_share_pct }}% VM{% else %}{{ enabled_feeds_count }}/{{ total_feeds_count }} Feeds{% endif %}
+          <strong>{{ enabled_feeds_count }}/{{ total_feeds_count }}</strong>
+          <span class="nbx-pill {% if next_scan_at %}nbx-pill--ok{% else %}nbx-pill--muted{% endif %}">
+            {% if state.schedule_enabled %}Every {{ state.interval_minutes }}m{% else %}Manual only{% endif %}
           </span>
         </div>
       </div>
@@ -218,10 +129,10 @@
 
     {% if vendor_breakdown %}
       <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem;">
-        <a href="?vtab=findings&amp;kind={{ filter_kind|urlencode }}&amp;status={{ filter_status|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;q={{ filter_q|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}"
+        <a href="?vtab=findings&amp;status={{ filter_status|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;q={{ filter_q|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}"
            class="nbx-btn nbx-btn--sm {% if not filter_vendor %}nbx-btn--primary{% endif %}">All Vendors ({{ open_total }})</a>
         {% for vb in vendor_breakdown %}
-          <a href="?vtab=findings&amp;kind={{ filter_kind|urlencode }}&amp;vendor={{ vb.vendor|urlencode }}&amp;status={{ filter_status|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;q={{ filter_q|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}"
+          <a href="?vtab=findings&amp;vendor={{ vb.vendor|urlencode }}&amp;status={{ filter_status|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;q={{ filter_q|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}"
              class="nbx-btn nbx-btn--sm {% if filter_vendor == vb.vendor|lower %}nbx-btn--primary{% endif %}">
             {{ vb.vendor|title }} ({{ vb.total }})
           </a>
@@ -241,11 +152,6 @@
         <form method="get" class="vuln-filter-bar" aria-label="Filter findings">
           <input type="hidden" name="vtab" value="findings">
           <input type="search" name="q" value="{{ filter_q }}" placeholder="Filter device, CVE, vendor, firmware...">
-          <select name="kind" aria-label="Asset Type">
-            <option value="all" {% if filter_kind == 'all' %}selected{% endif %}>All Assets</option>
-            <option value="device" {% if filter_kind == 'device' %}selected{% endif %}>Network &amp; Infra Devices</option>
-            <option value="vm" {% if filter_kind == 'vm' %}selected{% endif %}>Windows VMs</option>
-          </select>
           <select name="vendor" aria-label="Vendor">
             <option value="">All Vendors</option>
             {% for vb in vendor_breakdown %}
@@ -384,10 +290,10 @@
           </span>
           <div style="display: flex; gap: 0.4rem;">
             {% if page_obj.has_previous %}
-              <a class="nbx-btn nbx-btn--sm" href="?vtab=findings&amp;page={{ page_obj.previous_page_number }}&amp;kind={{ filter_kind|urlencode }}&amp;vendor={{ filter_vendor|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;status={{ filter_status|urlencode }}&amp;q={{ filter_q|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}">&larr; Previous</a>
+              <a class="nbx-btn nbx-btn--sm" href="?vtab=findings&amp;page={{ page_obj.previous_page_number }}&amp;vendor={{ filter_vendor|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;status={{ filter_status|urlencode }}&amp;q={{ filter_q|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}">&larr; Previous</a>
             {% endif %}
             {% if page_obj.has_next %}
-              <a class="nbx-btn nbx-btn--sm" href="?vtab=findings&amp;page={{ page_obj.next_page_number }}&amp;kind={{ filter_kind|urlencode }}&amp;vendor={{ filter_vendor|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;status={{ filter_status|urlencode }}&amp;q={{ filter_q|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}">Next &rarr;</a>
+              <a class="nbx-btn nbx-btn--sm" href="?vtab=findings&amp;page={{ page_obj.next_page_number }}&amp;vendor={{ filter_vendor|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;status={{ filter_status|urlencode }}&amp;q={{ filter_q|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}">Next &rarr;</a>
             {% endif %}
           </div>
         </div>
@@ -581,10 +487,10 @@
           </span>
           <div style="display: flex; gap: 0.4rem;">
             {% if page_obj.has_previous %}
-              <a class="nbx-btn nbx-btn--sm" href="?vtab=findings&amp;page={{ page_obj.previous_page_number }}&amp;kind={{ filter_kind|urlencode }}&amp;vendor={{ filter_vendor|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;status={{ filter_status|urlencode }}&amp;q={{ filter_q|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}">&larr; Previous</a>
+              <a class="nbx-btn nbx-btn--sm" href="?vtab=findings&amp;page={{ page_obj.previous_page_number }}&amp;vendor={{ filter_vendor|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;status={{ filter_status|urlencode }}&amp;q={{ filter_q|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}">&larr; Previous</a>
             {% endif %}
             {% if page_obj.has_next %}
-              <a class="nbx-btn nbx-btn--sm" href="?vtab=findings&amp;page={{ page_obj.next_page_number }}&amp;kind={{ filter_kind|urlencode }}&amp;vendor={{ filter_vendor|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;status={{ filter_status|urlencode }}&amp;q={{ filter_q|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}">Next &rarr;</a>
+              <a class="nbx-btn nbx-btn--sm" href="?vtab=findings&amp;page={{ page_obj.next_page_number }}&amp;vendor={{ filter_vendor|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;status={{ filter_status|urlencode }}&amp;q={{ filter_q|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}">Next &rarr;</a>
             {% endif %}
           </div>
         </div>

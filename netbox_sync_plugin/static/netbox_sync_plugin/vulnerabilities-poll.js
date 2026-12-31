@@ -115,9 +115,7 @@
     const poll = async () => {
       if (!document.body.contains(root)) return;
       try {
-        const filterKind = root.dataset.filterKind || "all";
-        const sep = statusUrl.includes("?") ? "&" : "?";
-        const resp = await fetch(`${statusUrl}${sep}kind=${encodeURIComponent(filterKind)}`, {
+        const resp = await fetch(statusUrl, {
           headers: { Accept: "application/json", "X-Requested-With": "XMLHttpRequest" },
           credentials: "same-origin",
         });
@@ -130,7 +128,7 @@
         const latestId = data.latest_scan ? String(data.latest_scan.id || "") : "";
         const latestStatus = data.latest_scan ? String(data.latest_scan.status || "") : "";
 
-        // Update KPI and split summary numbers live cleanly
+        // Update KPI numbers live cleanly
         const setTxt = (id, val) => {
           const el = document.getElementById(id);
           if (el && val !== undefined) el.textContent = String(val);
@@ -139,14 +137,6 @@
         setTxt("kpi-open", data.open_total);
         if (data.kev_count !== undefined) setTxt("kpi-kev", `${data.kev_count} KEV`);
         if (data.high_count !== undefined) setTxt("kpi-high", `${data.high_count} High`);
-        setTxt("badge-all-open", data.all_open_total);
-        setTxt("scope-all-count", data.all_open_total);
-        setTxt("scope-device-count", data.device_open);
-        setTxt("scope-vm-count", data.vm_open);
-        setTxt("split-device-open", data.device_open);
-        setTxt("split-vm-open", data.vm_open);
-        if (data.device_kev !== undefined) setTxt("split-device-kev", `${data.device_kev} KEV`);
-        if (data.vm_kev !== undefined) setTxt("split-vm-kev", `${data.vm_kev} KEV`);
 
         const metaEl = document.getElementById("vuln-live-summary");
         if (metaEl && data.active_scan && data.active_scan.summary) {

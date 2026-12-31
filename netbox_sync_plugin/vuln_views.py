@@ -35,63 +35,6 @@ def _vuln_url(name="vulnerabilities", *args):
         return reverse(name, args=args or None)
 
 
-def _summarize_kind(qs):
-    """Build compact open-finding summary metrics and severity bar percentages for one scope."""
-    counts = qs.aggregate(
-        total=Count("id"),
-        critical=Count("id", filter=Q(advisory__severity="critical")),
-        high=Count("id", filter=Q(advisory__severity="high")),
-        medium=Count("id", filter=Q(advisory__severity="medium")),
-        low=Count("id", filter=Q(advisory__severity="low")),
-        kev=Count("id", filter=Q(advisory__is_kev=True)),
-    )
-    total = int(counts["total"] or 0)
-    crit = int(counts["critical"] or 0)
-    high = int(counts["high"] or 0)
-    med = int(counts["medium"] or 0)
-    low = int(counts["low"] or 0)
-    kev = int(counts["kev"] or 0)
-    assets = qs.values("object_kind", "netbox_object_id").distinct().count()
-    vendors = list(
-        qs.exclude(vendor="")
-        .values("vendor")
-        .annotate(total=Count("id"))
-        .order_by("-total", "vendor")
-    )
-    denom = float(total) if total > 0 else 1.0
-    return {
-        "total": total,
-        "critical": crit,
-        "high": high,
-        "medium": med,
-        "low": low,
-        "kev": kev,
-        "assets": assets,
-        "vendors": vendors,
-        "pct_critical": round(crit * 100.0 / denom, 2) if total else 0,
-        "pct_high": round(high * 100.0 / denom, 2) if total else 0,
-        "pct_medium": round(med * 100.0 / denom, 2) if total else 0,
-        "pct_low": round(low * 100.0 / denom, 2) if total else 0,
-    }
-
-
-def _verified_windows_vm_count():
-    """Return count of NetBox VMs with a WinRM-verified build, or None outside NetBox."""
-    try:
-        from virtualization.models import VirtualMachine
-        # NetBox stores unset custom fields as JSON null in PostgreSQL jsonb, which
-        # Django's __isnull=False does not exclude; filter non-empty values in Python.
-        return sum(
-            1
-            for val in VirtualMachine.objects.values_list(
-                "custom_field_data__win_os_build", flat=True
-            )
-            if val is not None and str(val).strip()
-        )
-    except Exception:
-        return None
-
-
 def _severity_order_expr():
     return Case(
         When(advisory__is_kev=True, then=Value(0)),
@@ -135,16 +78,11 @@ class VulnerabilitiesView(VulnerabilityViewerMixin, TemplateView):
         sev = str(self.request.GET.get("severity") or "").strip().lower()
         status = str(self.request.GET.get("status") or "open").strip().lower()
         vendor = str(self.request.GET.get("vendor") or "").strip().lower()
-        kind = str(self.request.GET.get("kind") or "all").strip().lower()
-        if kind not in ("all", "device", "vm"):
-            kind = "all"
         kev_only = str(self.request.GET.get("kev") or "").strip() == "1"
         query = str(self.request.GET.get("q") or "").strip()
 
         request = self.request
         findings_qs = visible_findings(request.user).select_related("advisory", "source")
-        if kind in ("device", "vm"):
-            findings_qs = findings_qs.filter(object_kind=kind)
         if status and status != "all":
             findings_qs = findings_qs.filter(status=status)
         if sev in ("critical", "high", "medium", "low"):
@@ -170,25 +108,20 @@ class VulnerabilitiesView(VulnerabilityViewerMixin, TemplateView):
         page_obj = paginator.get_page(self.request.GET.get("page") or 1)
         findings = list(page_obj.object_list)
 
-        all_open_qs = visible_findings(request.user).filter(status="open")
-        all_summary = _summarize_kind(all_open_qs)
-        device_summary = _summarize_kind(all_open_qs.filter(object_kind="device"))
-        vm_summary = _summarize_kind(all_open_qs.filter(object_kind="vm"))
-        scoped_summary = (
-            device_summary if kind == "device"
-            else vm_summary if kind == "vm"
-            else all_summary
+        open_qs = visible_findings(request.user).filter(status="open")
+        open_total = open_qs.count()
+        critical_count = open_qs.filter(advisory__severity="critical").count()
+        high_count = open_qs.filter(advisory__severity="high").count()
+        kev_count = open_qs.filter(advisory__is_kev=True).count()
+        affected_assets = (
+            open_qs.values("object_kind", "netbox_object_id").distinct().count()
         )
-        open_total = scoped_summary["total"]
-        critical_count = scoped_summary["critical"]
-        high_count = scoped_summary["high"]
-        kev_count = scoped_summary["kev"]
-        affected_assets = scoped_summary["assets"]
-        vendor_breakdown = scoped_summary["vendors"]
-        all_open_total = all_summary["total"]
-        scope_share_pct = round(open_total * 100.0 / all_open_total, 1) if all_open_total else 0.0
-        device_share_pct = round(device_summary["total"] * 100.0 / all_open_total, 1) if all_open_total else 0.0
-        vm_share_pct = round(vm_summary["total"] * 100.0 / all_open_total, 1) if all_open_total else 0.0
+        vendor_breakdown = list(
+            open_qs.exclude(vendor="")
+            .values("vendor")
+            .annotate(total=Count("id"))
+            .order_by("-total", "vendor")
+        )
         try:
             from .services import SyncService
             blocked_by_sync = SyncService().has_active_run()
@@ -201,12 +134,6 @@ class VulnerabilitiesView(VulnerabilityViewerMixin, TemplateView):
         )
         user = self.request.user
         is_superuser = bool(getattr(user, "is_superuser", False))
-        verified_windows_total = _verified_windows_vm_count() if is_superuser else None
-        patched_windows_count = (
-            max(verified_windows_total - vm_summary["assets"], 0)
-            if verified_windows_total is not None and verified_windows_total >= vm_summary["assets"]
-            else None
-        )
         if not is_superuser:
             # Scan summaries and history contain global counts.
             recent_scans = []
@@ -237,15 +164,6 @@ class VulnerabilitiesView(VulnerabilityViewerMixin, TemplateView):
             "latest_scan": latest_scan,
             "next_scan_at": next_scan,
             "open_total": open_total,
-            "all_open_total": all_open_total,
-            "all_summary": all_summary,
-            "device_summary": device_summary,
-            "vm_summary": vm_summary,
-            "verified_windows_total": verified_windows_total,
-            "patched_windows_count": patched_windows_count,
-            "scope_share_pct": scope_share_pct,
-            "device_share_pct": device_share_pct,
-            "vm_share_pct": vm_share_pct,
             "critical_count": critical_count,
             "high_count": high_count,
             "kev_count": kev_count,
@@ -259,7 +177,6 @@ class VulnerabilitiesView(VulnerabilityViewerMixin, TemplateView):
             "vendor_breakdown": vendor_breakdown,
             "blocked_by_sync": blocked_by_sync,
             "recent_scans": recent_scans,
-            "filter_kind": kind,
             "filter_severity": sev,
             "filter_status": status,
             "filter_vendor": vendor,
@@ -289,13 +206,7 @@ class VulnerabilitiesStatusView(VulnerabilityViewerMixin, View):
     def get(self, request):
         active = VulnerabilityService().has_active_scan()
         latest = VulnerabilityScanRun.objects.order_by("-queued_at", "-pk").first()
-        kind = str(request.GET.get("kind") or "all").strip().lower()
-        if kind not in ("all", "device", "vm"):
-            kind = "all"
-        all_open_qs = visible_findings(request.user).filter(status="open")
-        dev_qs = all_open_qs.filter(object_kind="device")
-        vm_qs = all_open_qs.filter(object_kind="vm")
-        open_qs = dev_qs if kind == "device" else vm_qs if kind == "vm" else all_open_qs
+        open_qs = visible_findings(request.user).filter(status="open")
         return JsonResponse({
             "has_active": active is not None,
             "active_scan": (
@@ -318,16 +229,10 @@ class VulnerabilitiesStatusView(VulnerabilityViewerMixin, View):
                 if latest
                 else None
             ),
-            "kind": kind,
             "open_total": open_qs.count(),
             "critical_count": open_qs.filter(advisory__severity="critical").count(),
             "high_count": open_qs.filter(advisory__severity="high").count(),
             "kev_count": open_qs.filter(advisory__is_kev=True).count(),
-            "all_open_total": all_open_qs.count(),
-            "device_open": dev_qs.count(),
-            "device_kev": dev_qs.filter(advisory__is_kev=True).count(),
-            "vm_open": vm_qs.count(),
-            "vm_kev": vm_qs.filter(advisory__is_kev=True).count(),
         })
 
 
