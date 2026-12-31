@@ -1847,3 +1847,25 @@ def test_vulnerabilities_view_device_vs_vm_summary_split(admin_client, django_us
     assert 'id="split-vm-open" class="nbx-mono">1<' in html_ro
     assert "App-VM-02" not in html_ro
     assert "VMs patched (0 CVEs)" not in html_ro
+
+
+def test_verified_windows_vm_count_ignores_json_null_and_blank(monkeypatch):
+    import sys
+    import types
+    from netbox_sync_plugin.vuln_views import _verified_windows_vm_count
+
+    class FakeQS:
+        def values_list(self, field, flat=False):
+            assert field == "custom_field_data__win_os_build"
+            assert flat is True
+            return [None, "", "   ", "20348.6019", "26100.34034"]
+
+    class FakeVM:
+        objects = FakeQS()
+
+    virt_pkg = types.ModuleType("virtualization")
+    virt_models = types.ModuleType("virtualization.models")
+    virt_models.VirtualMachine = FakeVM
+    monkeypatch.setitem(sys.modules, "virtualization", virt_pkg)
+    monkeypatch.setitem(sys.modules, "virtualization.models", virt_models)
+    assert _verified_windows_vm_count() == 2

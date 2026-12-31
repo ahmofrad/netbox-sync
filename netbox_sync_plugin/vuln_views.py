@@ -79,10 +79,14 @@ def _verified_windows_vm_count():
     """Return count of NetBox VMs with a WinRM-verified build, or None outside NetBox."""
     try:
         from virtualization.models import VirtualMachine
-        return (
-            VirtualMachine.objects.filter(custom_field_data__win_os_build__isnull=False)
-            .exclude(custom_field_data__win_os_build="")
-            .count()
+        # NetBox stores unset custom fields as JSON null in PostgreSQL jsonb, which
+        # Django's __isnull=False does not exclude; filter non-empty values in Python.
+        return sum(
+            1
+            for val in VirtualMachine.objects.values_list(
+                "custom_field_data__win_os_build", flat=True
+            )
+            if val is not None and str(val).strip()
         )
     except Exception:
         return None
