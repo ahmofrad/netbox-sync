@@ -380,3 +380,21 @@ def test_failed_vm_ip_create_propagates(monkeypatch):
     monkeypatch.setattr(api.ipam.ip_addresses, "create", reject)
     with pytest.raises(RuntimeError, match="rejected IP"):
         vs._ensure_vm_ip(api, 7, "192.0.2.1")
+
+
+def test_vm_update_omits_disk_total_when_disks_exist(monkeypatch):
+    api = FakeNB()
+    monkeypatch.setattr(vs, "get_netbox", lambda: api)
+    vs.sync_vm(_vm(name="Office 03", disks=[{"label": "Hard disk 1", "size_gb": 220, "thin": True, "datastore": "ds1", "file": "a.vmdk"}]))
+    captured = []
+    orig_update = api.virtualization.virtual_machines.update
+
+    def spy_update(rows):
+        captured.extend(rows)
+        return orig_update(rows)
+
+    monkeypatch.setattr(api.virtualization.virtual_machines, "update", spy_update)
+    vs.sync_vm(_vm(name="Office 03", disks=[{"label": "Hard disk 1", "size_gb": 280, "thin": True, "datastore": "ds1", "file": "a.vmdk"}]))
+    assert "disk" not in captured[0]
+    disks = api.virtualization.virtual_disks.all()
+    assert disks[0].size == 280

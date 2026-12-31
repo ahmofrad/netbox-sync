@@ -586,6 +586,12 @@ class CiscoSwitchSession:
                             self._read_until_prompt(timeout=min(self.timeout, 15))
                             return
                 elif self.proc.poll() is not None:
+                    # Drain any remaining stderr/stdout flushed right as ssh exited.
+                    for _ in range(4):
+                        tail = self._recv_pty(timeout=0.05)
+                        if not tail:
+                            break
+                        buf += tail
                     if "invalid key length" in _ANSI_RE.sub("", buf).lower():
                         raise RuntimeError(
                             f"Legacy RSA host key too short on {self.ip} "

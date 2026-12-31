@@ -196,8 +196,10 @@ def sync_vm(v):
     payload = {
         "name": v["name"], "status": _status(v["power"]), "cluster": cluster_id,
         "site": site_id, "vcpus": v["vcpus"], "memory": v["memory_mb"],
-        "disk": disk_total, "comments": v["annotation"] or "", "custom_fields": cf,
+        "comments": v["annotation"] or "", "custom_fields": cf,
     }
+    if not existing or not v["disks"]:
+        payload["disk"] = disk_total
     if platform_id:
         payload["platform"] = platform_id
     if existing:

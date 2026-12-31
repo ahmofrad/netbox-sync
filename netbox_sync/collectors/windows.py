@@ -193,7 +193,7 @@ def normalize_windows_payload(raw_json):
     }
 
 
-def _default_winrm_runner(ip, username, password, *, port=5985, timeout=20):
+def _default_winrm_runner(ip, username, password, *, port=5985, timeout=45):
     """Execute read-only inventory via PowerShell Remoting (PSRP / Microsoft.PowerShell).
 
     Using PSRP instead of winrs (shell/cmd) lets non-admin members of the

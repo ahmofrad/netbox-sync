@@ -998,6 +998,14 @@ def _ensure_device(*, probe, manufacturer, role_name, role_color="9e9e9e",
         dev = blank_serial_find(api, role_id, name)
         adopted = dev is not None and getattr(
             getattr(dev, "role", None), "name", None) != role_name
+    if dev is not None:
+        from netbox_sync.config import SITE_UNKNOWN
+        dev_site = getattr(dev, "site", None)
+        dev_site_id = getattr(dev_site, "id", None) or (dev_site if isinstance(dev_site, int) else None)
+        dev_site_name = str(getattr(dev_site, "name", "") or "").strip()
+        if site_name == SITE_UNKNOWN and dev_site_id and dev_site_name.lower() != SITE_UNKNOWN.lower():
+            site_id = dev_site_id
+            site_name = dev_site_name
     payload = {"name": name, "status": "active", "site": site_id,
                "device_type": dtype_id, "role": role_id,
                "custom_fields": _successful_reconciliation_fields(dev, cf)}
@@ -1016,17 +1024,16 @@ def _ensure_device(*, probe, manufacturer, role_name, role_color="9e9e9e",
             devices.update([{"id": dev.id, **payload}], current=dev)
         except Exception as e:
             # A device being moved to another site may still carry its old
-            # rack/U position, and NetBox validates the OLD rack against the
-            # NEW site in the same PATCH ("Rack X does not belong to site Y").
-            # Retry once with rack/position/face cleared; the operator then
-            # re-racks the device in the new site.
+            # rack/location/U position, and NetBox validates them against the
+            # NEW site in the same PATCH ("does not belong to site Y").
+            # Retry once with rack/location/position/face cleared.
             if "does not belong to site" not in str(e):
                 raise
             devices.update([{"id": dev.id, **payload,
-                             "rack": None, "position": None,
-                             "face": None}], current=dev)
+                             "rack": None, "location": None,
+                             "position": None, "face": None}], current=dev)
             log("INFO", f"  {label} {name} moved to site {site_name} — "
-                        f"cleared stale rack/position")
+                        f"cleared stale rack/location/position")
         log("INFO", f"  {label} updated: {name} (id={dev.id})")
         return dev.id
     new = api.dcim.devices.create(payload)

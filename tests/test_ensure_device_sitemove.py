@@ -61,9 +61,42 @@ def test_site_move_clears_stale_rack_and_retries(monkeypatch):
     assert len(dev.updates) == 2
     retry = dev.updates[1][0]
     assert retry["rack"] is None
+    assert retry["location"] is None
     assert retry["position"] is None
     assert retry["face"] is None
     assert retry["site"] == 99  # still targeting the NEW site
+
+
+def test_site_unknown_does_not_overwrite_existing_real_site(monkeypatch):
+    from netbox_sync.config import SITE_UNKNOWN
+
+    class _DevWithSite:
+        id = 77
+        name = "R17-OOB-SW"
+        site = types.SimpleNamespace(id=2, name="Afranet")
+
+    class _Capture:
+        def __init__(self):
+            self.updates = []
+
+        def update(self, payload):
+            self.updates.append(payload)
+            return []
+
+    cap = _Capture()
+    fake_api = types.SimpleNamespace(dcim=types.SimpleNamespace(devices=cap))
+    monkeypatch.setattr(nbx, "get_netbox", lambda: fake_api)
+    monkeypatch.setattr(nbx, "get_or_create_manufacturer", lambda n: 1)
+    monkeypatch.setattr(nbx, "get_or_create_role", lambda n, c="9e9e9e": 2)
+    monkeypatch.setattr(nbx, "get_or_create_site", lambda n: 1)
+    monkeypatch.setattr(nbx, "get_or_create_device_type", lambda m, mid, mm=None: 3)
+    monkeypatch.setattr(nbx, "resolve_site", lambda host, ip: SITE_UNKNOWN)
+    monkeypatch.setattr(nbx, "find_device", lambda serial, role_name=None: _DevWithSite())
+
+    nbx.ensure_server_device(
+        {"ip": "192.168.17.248", "hostname": "R17-OOB-SW",
+         "model": "WS-C2960X", "serial": "FOC123", "manufacturer": "Cisco"})
+    assert cap.updates[0][0]["site"] == 2
 
 
 def test_non_rack_error_is_reraised(monkeypatch):
