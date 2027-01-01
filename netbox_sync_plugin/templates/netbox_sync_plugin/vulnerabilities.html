@@ -149,7 +149,7 @@
             {% if state.last_scan_at %}Last scan: <span class="nbx-mono">{{ state.last_scan_at|date:"Y-m-d H:i" }}</span>{% endif %}
           </p>
         </div>
-        <form method="get" class="vuln-filter-bar" aria-label="Filter findings">
+        <form method="get" class="vuln-filter-bar" aria-label="Filter and export findings">
           <input type="hidden" name="vtab" value="findings">
           <input type="hidden" name="sort" value="{{ filter_sort }}">
           <input type="hidden" name="dir" value="{{ filter_dir }}">
@@ -178,28 +178,13 @@
             <input type="checkbox" name="kev" value="1" {% if filter_kev %}checked{% endif %}> CISA KEV only
           </label>
           <button type="submit" class="nbx-btn nbx-btn--sm">Filter</button>
-        </form>
-      </div>
-
-      <div class="vuln-export-row">
-        <span class="nbx-mono" style="font-size: 0.78rem; color: var(--nbx-muted);">
-          {{ page_obj.paginator.count }} matching finding{{ page_obj.paginator.count|pluralize }}
-        </span>
-        <form method="get" action="{{ export_url }}" class="vuln-export-form" aria-label="Export filtered vulnerabilities">
-          <input type="hidden" name="q" value="{{ filter_q }}">
-          <input type="hidden" name="vendor" value="{{ filter_vendor }}">
-          <input type="hidden" name="severity" value="{{ filter_severity }}">
-          <input type="hidden" name="status" value="{{ filter_status }}">
-          <input type="hidden" name="sort" value="{{ filter_sort }}">
-          <input type="hidden" name="dir" value="{{ filter_dir }}">
-          {% if filter_kev %}<input type="hidden" name="kev" value="1">{% endif %}
-          <label for="vuln-export-format">Export format</label>
-          <select id="vuln-export-format" name="format">
-            <option value="csv">CSV (.csv)</option>
+          <span class="vuln-inline-sep" aria-hidden="true"></span>
+          <select id="vuln-export-format" name="format" aria-label="Export format">
+            <option value="csv">CSV</option>
             <option value="xlsx">Excel (.xlsx)</option>
-            <option value="json">JSON (.json)</option>
+            <option value="json">JSON</option>
           </select>
-          <button type="submit" class="nbx-btn nbx-btn--sm nbx-btn--primary">Export</button>
+          <button type="submit" formaction="{{ export_url }}" class="nbx-btn nbx-btn--sm nbx-btn--primary">Export</button>
         </form>
       </div>
 

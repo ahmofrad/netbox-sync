@@ -87,8 +87,8 @@
 }
 
 .vuln-filter-bar input[type="search"] {
-  min-width: 15rem;
-  flex: 1 1 15rem;
+  min-width: 11.5rem;
+  flex: 1 1 11.5rem;
 }
 
 .vuln-triage-form {
@@ -149,38 +149,12 @@
   font-size: 0.8rem;
 }
 
-.vuln-export-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.65rem;
-  padding: 0.6rem 1.15rem;
-  border-bottom: 1px solid var(--nbx-border);
-  background: var(--nbx-surface-alt);
-}
-
-.vuln-export-form {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-  margin-left: auto;
-}
-
-.vuln-export-form label {
-  font-size: 0.78rem;
-  color: var(--nbx-muted);
-  margin: 0;
-}
-
-.vuln-export-form select {
-  padding: 0.3rem 0.55rem;
-  border-radius: 6px;
-  border: 1px solid var(--nbx-border);
-  background: var(--nbx-surface);
-  color: var(--nbx-text);
-  font-size: 0.8rem;
+.vuln-inline-sep {
+  width: 1px;
+  height: 1.35rem;
+  background: var(--nbx-border);
+  margin: 0 0.1rem;
+  flex-shrink: 0;
 }
 
 .vuln-sort-link {

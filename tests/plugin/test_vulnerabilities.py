@@ -1890,18 +1890,22 @@ def test_vulnerability_exports_and_clickable_column_sorting(admin_client, django
     url_main = _url("vulnerabilities")
     url_export = _url("vulnerability_export")
 
-    # Simplified export UI: no Export scope, no Asset Summary CSV, single format select + Export button
+    # Simplified single-line filter + export bar: no Export scope, no summary_csv, no separate export row
     page_html = admin_client.get(url_main, {"vendor": "cisco", "kev": "1", "sort": "asset", "dir": "asc"}).content.decode("utf-8")
-    assert url_export in page_html
+    assert f'formaction="{url_export}"' in page_html
     assert "Export scope" not in page_html
     assert "Asset Summary CSV" not in page_html
     assert "summary_csv" not in page_html
+    assert "matching finding" not in page_html
+    assert "vuln-export-row" not in page_html
+    assert ">Export format<" not in page_html
     assert 'id="vuln-export-format"' in page_html
+    assert 'aria-label="Export format"' in page_html
     assert 'value="csv"' in page_html
     assert 'value="xlsx"' in page_html
     assert 'value="json"' in page_html
-    assert 'name="vendor" value="cisco"' in page_html
-    assert 'name="kev" value="1"' in page_html
+    assert 'value="cisco" selected' in page_html
+    assert 'name="kev" value="1" checked' in page_html
     assert 'name="sort" value="asset"' in page_html
     assert 'name="dir" value="asc"' in page_html
     assert 'aria-sort="ascending"' in page_html
