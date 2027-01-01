@@ -1745,3 +1745,106 @@ def test_systemic_firmware_train_product_nvd_and_csaf_matching():
     )
     adv.refresh_from_db()
     assert adv.affected_ranges == csaf_ranges
+
+
+def test_winrm_scan_cidrs_gui_schedule_and_service_override(admin_client, django_user_model, monkeypatch):
+    from netbox_sync.collectors.windows import parse_winrm_cidrs
+    from netbox_sync_plugin.vuln_forms import VulnerabilityScheduleForm
+    from netbox_sync_plugin.vuln_models import VulnerabilitySource, VulnerabilityState
+    from netbox_sync_plugin.vuln_services import VulnerabilityService
+
+    assert parse_winrm_cidrs("172.31.5.0/24, 192.168.236.32\n172.31.5.0/24;192.168.16.5/22") == [
+        "172.31.5.0/24",
+        "192.168.236.32/32",
+        "192.168.16.0/22",
+    ]
+
+    bad_form = VulnerabilityScheduleForm(
+        data={
+            "interval_minutes": 720,
+            "min_confidence": "version_range",
+            "retention_runs": 60,
+            "winrm_scan_cidrs": "172.31.5.0/24\n999.0.0.1/24",
+        }
+    )
+    assert not bad_form.is_valid()
+    assert "999.0.0.1/24" in str(bad_form.errors["winrm_scan_cidrs"])
+
+    url_main = _url("vulnerabilities")
+    url_sched = _url("vulnerability_schedule")
+    tok = _csrf_token(admin_client, url_main)
+    monkeypatch.setattr(VulnerabilityService, "reconcile_schedule", lambda self, st: None)
+
+    resp_bad = admin_client.post(
+        url_sched,
+        {
+            "csrfmiddlewaretoken": tok,
+            "confirm": "yes",
+            "interval_minutes": "720",
+            "min_confidence": "version_range",
+            "retention_runs": "60",
+            "winrm_scan_cidrs": "not-a-cidr",
+        },
+        follow=True,
+    )
+    assert resp_bad.status_code == 200
+    assert "not-a-cidr" in resp_bad.content.decode("utf-8")
+
+    resp_ok = admin_client.post(
+        url_sched,
+        {
+            "csrfmiddlewaretoken": tok,
+            "confirm": "yes",
+            "interval_minutes": "720",
+            "min_confidence": "version_range",
+            "retention_runs": "60",
+            "winrm_scan_cidrs": "172.31.5.0/24, 192.168.236.32\n192.168.16.0/22\n172.31.5.0/24",
+        },
+    )
+    assert resp_ok.status_code == 302
+    state = VulnerabilityService.get_state()
+    assert state.winrm_scan_cidrs == "172.31.5.0/24\n192.168.236.32/32\n192.168.16.0/22"
+
+    html = admin_client.get(url_main + "?vtab=feeds").content.decode("utf-8")
+    assert "Windows WinRM scan subnets" in html
+    assert "3 configured" in html
+    assert "192.168.236.32/32" in html
+
+    # Non-superuser cannot change WinRM subnets (tested without CSRF failure masking 403)
+    viewer = django_user_model.objects.create_user(username="winrm-ro", password="pw")
+    ro = Client()
+    ro.force_login(viewer)
+    assert ro.post(url_sched, {"confirm": "yes"}).status_code == 403
+
+    # Service passes GUI CIDRs to collector, and None when blank (env fallback)
+    captured = []
+    monkeypatch.setattr(
+        "netbox_sync.collectors.windows.collect_windows_vm_inventory",
+        lambda vms, creds, cidrs=None: captured.append(cidrs) or {"verified": 0},
+    )
+    svc = VulnerabilityService()
+    monkeypatch.setattr(svc, "_load_windows_domain_credentials", lambda: {"snapp.net": ("u", "p")})
+    msrc = VulnerabilitySource(provider="microsoft_msrc", name="msrc-test", enabled=True)
+    svc._refresh_windows_vm_builds([object()], [msrc], state=state)
+    state_blank = VulnerabilityState(key="default", winrm_scan_cidrs="")
+    svc._refresh_windows_vm_builds([object()], [msrc], state=state_blank)
+    assert captured == [
+        ["172.31.5.0/24", "192.168.236.32/32", "192.168.16.0/22"],
+        None,
+    ]
+
+    # Blank POST clears DB override back to env fallback
+    assert admin_client.post(
+        url_sched,
+        {
+            "csrfmiddlewaretoken": tok,
+            "confirm": "yes",
+            "interval_minutes": "720",
+            "min_confidence": "version_range",
+            "retention_runs": "60",
+            "winrm_scan_cidrs": "",
+        },
+    ).status_code == 302
+    state.refresh_from_db()
+    assert state.winrm_scan_cidrs == ""
+    assert "Env fallback" in admin_client.get(url_main + "?vtab=feeds").content.decode("utf-8")

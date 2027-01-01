@@ -308,15 +308,20 @@ class VulnerabilityService:
                 continue
         return creds
 
-    def _refresh_windows_vm_builds(self, vms, sources):
+    def _refresh_windows_vm_builds(self, vms, sources, state=None):
         if not vms or not any(s.provider == "microsoft_msrc" for s in sources):
             return None
         try:
             domain_creds = self._load_windows_domain_credentials()
             if not domain_creds:
                 return None
-            from netbox_sync.collectors.windows import collect_windows_vm_inventory
-            return collect_windows_vm_inventory(vms, domain_creds)
+            from netbox_sync.collectors.windows import (
+                collect_windows_vm_inventory,
+                parse_winrm_cidrs,
+            )
+            raw_cidrs = str(getattr(state, "winrm_scan_cidrs", "") or "").strip()
+            cidrs = parse_winrm_cidrs(raw_cidrs) if raw_cidrs else None
+            return collect_windows_vm_inventory(vms, domain_creds, cidrs=cidrs)
         except Exception as exc:
             logger.warning("Windows WinRM refresh skipped: %s", sanitize_text(str(exc)))
             return None
@@ -561,7 +566,7 @@ class VulnerabilityService:
                 VulnerabilitySource.objects.filter(enabled=True)
                 .select_related("credential", "credential__current_version")
             )
-            win_stats = self._refresh_windows_vm_builds(vms, sources)
+            win_stats = self._refresh_windows_vm_builds(vms, sources, state=state)
             if win_stats and win_stats.get("verified"):
                 logger.info(
                     "Windows WinRM inventory refreshed: verified=%d/%d auth_failed=%d skipped_non_domain=%d unreachable=%d",

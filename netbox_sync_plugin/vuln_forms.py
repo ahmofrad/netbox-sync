@@ -2,6 +2,7 @@
 from django import forms
 from django.core.exceptions import ValidationError
 
+from netbox_sync.collectors.windows import parse_winrm_cidrs
 from netbox_sync.vuln.feeds import DEFAULT_FEED_URLS
 from .catalog_forms import UUIDModelChoiceField
 from .configuration_forms import WriteOnlyPasswordInput
@@ -38,6 +39,31 @@ class VulnerabilityScheduleForm(forms.Form):
         label="Scan run history retention",
         widget=forms.NumberInput(attrs={"class": "form-control", "min": "5", "max": "365"}),
     )
+    winrm_scan_cidrs = forms.CharField(
+        required=False,
+        label="Windows WinRM scan subnets",
+        help_text=(
+            "Comma- or newline-separated CIDRs or single IPs probed over TCP 5985 during "
+            "Windows CVE scans. Leave blank to fall back to WINRM_SCAN_CIDRS env."
+        ),
+        widget=forms.Textarea(
+            attrs={
+                "class": "form-control nbx-mono",
+                "rows": 5,
+                "placeholder": "172.31.5.0/24\n192.168.16.0/22\n192.168.236.32/32",
+            }
+        ),
+    )
+
+    def clean_winrm_scan_cidrs(self):
+        raw = str(self.cleaned_data.get("winrm_scan_cidrs") or "").strip()
+        if not raw:
+            return ""
+        try:
+            nets = parse_winrm_cidrs(raw)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        return "\n".join(nets)
 
 
 class VulnerabilitySourceForm(forms.ModelForm):

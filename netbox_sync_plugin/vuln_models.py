@@ -116,6 +116,7 @@ class VulnerabilityState(JobsMixin, PluginActionUrlMixin, models.Model):
     retention_runs = models.PositiveIntegerField(
         default=60, validators=[MinValueValidator(1)]
     )
+    winrm_scan_cidrs = models.TextField(blank=True, default="")
 
     class Meta:
         constraints = [
@@ -123,6 +124,17 @@ class VulnerabilityState(JobsMixin, PluginActionUrlMixin, models.Model):
                 condition=models.Q(key="default"), name="vuln_state_singleton"
             )
         ]
+
+    def clean(self):
+        if str(self.winrm_scan_cidrs or "").strip():
+            from netbox_sync.collectors.windows import parse_winrm_cidrs
+            try:
+                nets = parse_winrm_cidrs(self.winrm_scan_cidrs)
+            except ValueError as exc:
+                raise ValidationError({"winrm_scan_cidrs": str(exc)}) from exc
+            self.winrm_scan_cidrs = "\n".join(nets)
+        else:
+            self.winrm_scan_cidrs = ""
 
     def __str__(self):
         return "Vulnerability intelligence"

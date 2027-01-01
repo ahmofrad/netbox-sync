@@ -331,6 +331,16 @@
               <label for="{{ schedule_form.retention_runs.id_for_label }}">{{ schedule_form.retention_runs.label }}</label>
               {{ schedule_form.retention_runs }}
             </div>
+            <div class="nbx-field">
+              <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.4rem;">
+                <label for="{{ schedule_form.winrm_scan_cidrs.id_for_label }}" style="margin: 0;">{{ schedule_form.winrm_scan_cidrs.label }}</label>
+                <span class="nbx-pill {% if winrm_subnet_count %}nbx-pill--info{% else %}nbx-pill--muted{% endif %}">
+                  {% if winrm_subnet_count %}{{ winrm_subnet_count }} configured{% else %}Env fallback{% endif %}
+                </span>
+              </div>
+              {{ schedule_form.winrm_scan_cidrs }}
+              <small style="color: var(--nbx-muted); font-size: 0.74rem; line-height: 1.4;">{{ schedule_form.winrm_scan_cidrs.help_text }}</small>
+            </div>
             <button type="submit" class="nbx-btn nbx-btn--primary">Save Schedule &amp; Policy</button>
           </form>
         </div>

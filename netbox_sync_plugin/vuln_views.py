@@ -12,6 +12,7 @@ from django.views import View
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.generic import FormView, TemplateView
 
+from netbox_sync.collectors.windows import parse_winrm_cidrs
 from netbox_sync.report import sanitize_text
 from netbox_sync.vuln.feeds import DEFAULT_FEED_URLS
 from .configuration_views import SuperuserRequiredMixin
@@ -142,12 +143,17 @@ class VulnerabilitiesView(VulnerabilityViewerMixin, TemplateView):
         can_run_scan = is_superuser or user.has_perm("netbox_sync_plugin.run_vulnerabilityscan")
         can_triage = is_superuser or user.has_perm("netbox_sync_plugin.triage_devicevulnerability")
 
+        try:
+            winrm_subnet_count = len(parse_winrm_cidrs(state.winrm_scan_cidrs))
+        except ValueError:
+            winrm_subnet_count = 0
         schedule_form = VulnerabilityScheduleForm(
             initial={
                 "schedule_enabled": state.schedule_enabled,
                 "interval_minutes": state.interval_minutes,
                 "min_confidence": state.min_confidence,
                 "retention_runs": state.retention_runs,
+                "winrm_scan_cidrs": state.winrm_scan_cidrs or "",
             }
         )
 
@@ -188,6 +194,7 @@ class VulnerabilitiesView(VulnerabilityViewerMixin, TemplateView):
             "is_superuser": is_superuser,
             "active_vtab": requested_vtab,
             "schedule_form": schedule_form,
+            "winrm_subnet_count": winrm_subnet_count,
             "scan_action": _vuln_url("vulnerability_scan"),
             "schedule_action": _vuln_url("vulnerability_schedule"),
             "feeds_url": _vuln_url("vulnerability_feeds") if is_superuser else "",
@@ -303,19 +310,24 @@ class VulnerabilityScheduleView(SuperuserRequiredMixin, View):
             return HttpResponseRedirect(_safe_redirect_target(request, fallback))
         form = VulnerabilityScheduleForm(data=request.POST)
         if not form.is_valid():
-            _notify(request, messages.ERROR, "Please fix invalid schedule values.")
+            errs = "; ".join(
+                msg for msgs in form.errors.values() for msg in msgs
+            )
+            _notify(request, messages.ERROR, errs or "Please fix invalid schedule values.")
             return HttpResponseRedirect(_safe_redirect_target(request, fallback))
         state = VulnerabilityService.get_state()
         state.schedule_enabled = bool(form.cleaned_data["schedule_enabled"])
         state.interval_minutes = int(form.cleaned_data["interval_minutes"])
         state.min_confidence = form.cleaned_data["min_confidence"]
         state.retention_runs = int(form.cleaned_data["retention_runs"])
+        state.winrm_scan_cidrs = form.cleaned_data["winrm_scan_cidrs"]
         state.save(
             update_fields=(
                 "schedule_enabled",
                 "interval_minutes",
                 "min_confidence",
                 "retention_runs",
+                "winrm_scan_cidrs",
             )
         )
         VulnerabilityService().reconcile_schedule(state)

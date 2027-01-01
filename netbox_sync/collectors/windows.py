@@ -46,16 +46,27 @@ try {
 """
 
 
-def configured_winrm_cidrs(raw=None):
-    """Parse comma-separated CIDRs from argument or WINRM_SCAN_CIDRS env var."""
-    text = raw if raw is not None else os.environ.get("WINRM_SCAN_CIDRS", "")
-    parts = [p.strip() for p in str(text).split(",") if p.strip()]
-    if not parts:
-        return list(DEFAULT_WINRM_CIDRS)
+def parse_winrm_cidrs(raw):
+    """Parse comma-, newline-, space-, or semicolon-separated CIDRs/IPs, deduplicated in order."""
+    parts = [p.strip() for p in re.split(r"[\s,;]+", str(raw or "")) if p.strip()]
+    seen = set()
     networks = []
     for part in parts:
-        networks.append(str(ipaddress.ip_network(part, strict=False)))
+        try:
+            net = str(ipaddress.ip_network(part, strict=False))
+        except ValueError as exc:
+            raise ValueError(f"Invalid subnet or IP '{part}': {exc}") from exc
+        if net not in seen:
+            seen.add(net)
+            networks.append(net)
     return networks
+
+
+def configured_winrm_cidrs(raw=None):
+    """Parse CIDRs from argument or WINRM_SCAN_CIDRS env var (defaults to DEFAULT_WINRM_CIDRS)."""
+    text = raw if raw is not None else os.environ.get("WINRM_SCAN_CIDRS", "")
+    networks = parse_winrm_cidrs(text)
+    return networks or list(DEFAULT_WINRM_CIDRS)
 
 
 def _is_port_open(ip, port=5985, timeout=0.8):
