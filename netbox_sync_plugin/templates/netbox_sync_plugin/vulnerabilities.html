@@ -129,10 +129,10 @@
 
     {% if vendor_breakdown %}
       <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem;">
-        <a href="?vtab=findings&amp;status={{ filter_status|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;q={{ filter_q|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}"
+        <a href="?vtab=findings&amp;status={{ filter_status|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;q={{ filter_q|urlencode }}&amp;sort={{ filter_sort|urlencode }}&amp;dir={{ filter_dir|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}"
            class="nbx-btn nbx-btn--sm {% if not filter_vendor %}nbx-btn--primary{% endif %}">All Vendors ({{ open_total }})</a>
         {% for vb in vendor_breakdown %}
-          <a href="?vtab=findings&amp;vendor={{ vb.vendor|urlencode }}&amp;status={{ filter_status|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;q={{ filter_q|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}"
+          <a href="?vtab=findings&amp;vendor={{ vb.vendor|urlencode }}&amp;status={{ filter_status|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;q={{ filter_q|urlencode }}&amp;sort={{ filter_sort|urlencode }}&amp;dir={{ filter_dir|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}"
              class="nbx-btn nbx-btn--sm {% if filter_vendor == vb.vendor|lower %}nbx-btn--primary{% endif %}">
             {{ vb.vendor|title }} ({{ vb.total }})
           </a>
@@ -151,7 +151,9 @@
         </div>
         <form method="get" class="vuln-filter-bar" aria-label="Filter findings">
           <input type="hidden" name="vtab" value="findings">
-          <input type="search" name="q" value="{{ filter_q }}" placeholder="Filter device, CVE, vendor, firmware...">
+          <input type="hidden" name="sort" value="{{ filter_sort }}">
+          <input type="hidden" name="dir" value="{{ filter_dir }}">
+          <input type="search" name="q" value="{{ filter_q }}" aria-label="Search vulnerabilities" placeholder="Filter device, CVE, vendor, firmware...">
           <select name="vendor" aria-label="Vendor">
             <option value="">All Vendors</option>
             {% for vb in vendor_breakdown %}
@@ -177,23 +179,27 @@
           </label>
           <button type="submit" class="nbx-btn nbx-btn--sm">Filter</button>
         </form>
-        <form method="get" action="{{ export_url }}" class="vuln-filter-bar" aria-label="Export filtered vulnerabilities"
-              style="width: 100%; padding-top: 0.55rem; border-top: 1px solid var(--nbx-border); justify-content: flex-end;">
+      </div>
+
+      <div class="vuln-export-row">
+        <span class="nbx-mono" style="font-size: 0.78rem; color: var(--nbx-muted);">
+          {{ page_obj.paginator.count }} matching finding{{ page_obj.paginator.count|pluralize }}
+        </span>
+        <form method="get" action="{{ export_url }}" class="vuln-export-form" aria-label="Export filtered vulnerabilities">
           <input type="hidden" name="q" value="{{ filter_q }}">
           <input type="hidden" name="vendor" value="{{ filter_vendor }}">
           <input type="hidden" name="severity" value="{{ filter_severity }}">
           <input type="hidden" name="status" value="{{ filter_status }}">
+          <input type="hidden" name="sort" value="{{ filter_sort }}">
+          <input type="hidden" name="dir" value="{{ filter_dir }}">
           {% if filter_kev %}<input type="hidden" name="kev" value="1">{% endif %}
-          <label for="vuln-export-kind" style="font-size: 0.78rem; color: var(--nbx-muted);">Export scope</label>
-          <select id="vuln-export-kind" name="object_kind" aria-label="Export asset scope">
-            <option value="">All Assets</option>
-            <option value="device">Devices only</option>
-            <option value="vm">Windows VMs only</option>
+          <label for="vuln-export-format">Export format</label>
+          <select id="vuln-export-format" name="format">
+            <option value="csv">CSV (.csv)</option>
+            <option value="xlsx">Excel (.xlsx)</option>
+            <option value="json">JSON (.json)</option>
           </select>
-          <button type="submit" name="format" value="csv" class="nbx-btn nbx-btn--sm">Findings CSV</button>
-          <button type="submit" name="format" value="summary_csv" class="nbx-btn nbx-btn--sm">Asset Summary CSV</button>
-          <button type="submit" name="format" value="xlsx" class="nbx-btn nbx-btn--sm">Excel (.xlsx)</button>
-          <button type="submit" name="format" value="json" class="nbx-btn nbx-btn--sm">JSON</button>
+          <button type="submit" class="nbx-btn nbx-btn--sm nbx-btn--primary">Export</button>
         </form>
       </div>
 
@@ -201,13 +207,15 @@
         <table class="nbx-table">
           <thead>
             <tr>
-              <th>Asset</th>
-              <th>Platform / Version</th>
-              <th>CVE Advisory</th>
-              <th>Severity</th>
-              <th>Confidence</th>
-              <th>Status</th>
-              {% if can_triage %}<th>Triage</th>{% endif %}
+              {% for col in sort_headers %}
+                <th scope="col" aria-sort="{{ col.aria_sort }}">
+                  <a href="{{ col.url }}" class="vuln-sort-link{% if col.is_active %} is-active{% endif %}">
+                    <span>{{ col.label }}</span>
+                    <span class="vuln-sort-icon" aria-hidden="true">{{ col.indicator }}</span>
+                  </a>
+                </th>
+              {% endfor %}
+              {% if can_triage %}<th scope="col">Triage</th>{% endif %}
             </tr>
           </thead>
           <tbody>
@@ -308,10 +316,10 @@
           </span>
           <div style="display: flex; gap: 0.4rem;">
             {% if page_obj.has_previous %}
-              <a class="nbx-btn nbx-btn--sm" href="?vtab=findings&amp;page={{ page_obj.previous_page_number }}&amp;vendor={{ filter_vendor|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;status={{ filter_status|urlencode }}&amp;q={{ filter_q|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}">&larr; Previous</a>
+              <a class="nbx-btn nbx-btn--sm" href="?vtab=findings&amp;page={{ page_obj.previous_page_number }}&amp;vendor={{ filter_vendor|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;status={{ filter_status|urlencode }}&amp;q={{ filter_q|urlencode }}&amp;sort={{ filter_sort|urlencode }}&amp;dir={{ filter_dir|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}">&larr; Previous</a>
             {% endif %}
             {% if page_obj.has_next %}
-              <a class="nbx-btn nbx-btn--sm" href="?vtab=findings&amp;page={{ page_obj.next_page_number }}&amp;vendor={{ filter_vendor|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;status={{ filter_status|urlencode }}&amp;q={{ filter_q|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}">Next &rarr;</a>
+              <a class="nbx-btn nbx-btn--sm" href="?vtab=findings&amp;page={{ page_obj.next_page_number }}&amp;vendor={{ filter_vendor|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;status={{ filter_status|urlencode }}&amp;q={{ filter_q|urlencode }}&amp;sort={{ filter_sort|urlencode }}&amp;dir={{ filter_dir|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}">Next &rarr;</a>
             {% endif %}
           </div>
         </div>
@@ -515,10 +523,10 @@
           </span>
           <div style="display: flex; gap: 0.4rem;">
             {% if page_obj.has_previous %}
-              <a class="nbx-btn nbx-btn--sm" href="?vtab=findings&amp;page={{ page_obj.previous_page_number }}&amp;vendor={{ filter_vendor|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;status={{ filter_status|urlencode }}&amp;q={{ filter_q|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}">&larr; Previous</a>
+              <a class="nbx-btn nbx-btn--sm" href="?vtab=findings&amp;page={{ page_obj.previous_page_number }}&amp;vendor={{ filter_vendor|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;status={{ filter_status|urlencode }}&amp;q={{ filter_q|urlencode }}&amp;sort={{ filter_sort|urlencode }}&amp;dir={{ filter_dir|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}">&larr; Previous</a>
             {% endif %}
             {% if page_obj.has_next %}
-              <a class="nbx-btn nbx-btn--sm" href="?vtab=findings&amp;page={{ page_obj.next_page_number }}&amp;vendor={{ filter_vendor|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;status={{ filter_status|urlencode }}&amp;q={{ filter_q|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}">Next &rarr;</a>
+              <a class="nbx-btn nbx-btn--sm" href="?vtab=findings&amp;page={{ page_obj.next_page_number }}&amp;vendor={{ filter_vendor|urlencode }}&amp;severity={{ filter_severity|urlencode }}&amp;status={{ filter_status|urlencode }}&amp;q={{ filter_q|urlencode }}&amp;sort={{ filter_sort|urlencode }}&amp;dir={{ filter_dir|urlencode }}{% if filter_kev %}&amp;kev=1{% endif %}">Next &rarr;</a>
             {% endif %}
           </div>
         </div>

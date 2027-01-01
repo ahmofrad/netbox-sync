@@ -1,8 +1,9 @@
-"""Streamed, permission-scoped CSV, JSON, Asset Summary CSV, and XLSX vulnerability exports."""
+"""Streamed, permission-scoped CSV, JSON, and 2-sheet XLSX vulnerability exports + shared sort helpers."""
 from collections import defaultdict
 import csv
 import io
 import json
+import os
 import re
 import tempfile
 
@@ -12,9 +13,11 @@ from django.utils import timezone
 
 from .vuln_access import visible_findings
 
-EXPORT_FORMATS = ("csv", "summary_csv", "json", "xlsx")
+EXPORT_FORMATS = ("csv", "xlsx", "json")
+SORT_KEYS = ("asset", "platform", "cve", "severity", "confidence", "status")
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 _SEV_RANK = {"critical": 1, "high": 2, "medium": 3, "low": 4, "unknown": 5}
+_KIND_LABELS = {"device": "Device", "vm": "Virtual machine"}
 
 FINDING_HEADERS = (
     "Asset",
@@ -76,8 +79,42 @@ def _safe_slug(raw, fallback="all"):
     return slug[:32] or fallback
 
 
+def parse_sort_params(params):
+    """Validate sort column and direction; defaults to highest risk (severity desc)."""
+    sort_key = str(params.get("sort") or "severity").strip().lower()
+    if sort_key not in SORT_KEYS:
+        sort_key = "severity"
+    direction = str(params.get("dir") or "").strip().lower()
+    if direction not in ("asc", "desc"):
+        direction = "desc" if sort_key == "severity" else "asc"
+    return sort_key, direction
+
+
+def findings_order_by(sort_key="severity", direction="desc"):
+    """Return safe Django ORM order_by tuple for a validated sort key and direction."""
+    desc = direction == "desc"
+    if sort_key == "asset":
+        return ("-device_name", "advisory__cve_id") if desc else ("device_name", "advisory__cve_id")
+    if sort_key == "platform":
+        return (
+            ("-vendor", "-model_name", "-detected_version", "device_name")
+            if desc
+            else ("vendor", "model_name", "detected_version", "device_name")
+        )
+    if sort_key == "cve":
+        return ("-advisory__cve_id", "device_name") if desc else ("advisory__cve_id", "device_name")
+    if sort_key == "confidence":
+        return ("-match_confidence", "_sev_rank", "device_name") if desc else ("match_confidence", "_sev_rank", "device_name")
+    if sort_key == "status":
+        return ("-status", "_sev_rank", "device_name") if desc else ("status", "_sev_rank", "device_name")
+    # Default: severity (desc = KEV & highest CVSS first; asc = lowest risk first)
+    if desc:
+        return ("_sev_rank", "-advisory__cvss_score", "device_name", "advisory__cve_id")
+    return ("-_sev_rank", "advisory__cvss_score", "device_name", "advisory__cve_id")
+
+
 def parse_export_filters(params):
-    """Normalize supported GET filter parameters for vulnerability exports."""
+    """Normalize supported GET filter and sort parameters for vulnerability exports."""
     sev = str(params.get("severity") or "").strip().lower()
     if sev not in ("critical", "high", "medium", "low"):
         sev = ""
@@ -85,18 +122,17 @@ def parse_export_filters(params):
     if status not in ("open", "acknowledged", "mitigated", "false_positive", "all"):
         status = "open"
     vendor = str(params.get("vendor") or "").strip().lower()
-    object_kind = str(params.get("object_kind") or "").strip().lower()
-    if object_kind not in ("device", "vm"):
-        object_kind = ""
     kev_only = str(params.get("kev") or "").strip() == "1"
     query = str(params.get("q") or "").strip()
+    sort_key, direction = parse_sort_params(params)
     return {
         "severity": sev,
         "status": status,
         "vendor": vendor,
-        "object_kind": object_kind,
         "kev": kev_only,
         "q": query,
+        "sort": sort_key,
+        "dir": direction,
     }
 
 
@@ -112,18 +148,13 @@ def _severity_order_expr():
     )
 
 
-_KIND_LABELS = {"device": "Device", "vm": "Virtual machine"}
-
-
 def filtered_findings_queryset(user, filters):
-    """Return permission-scoped DeviceVulnerability queryset matching export filters."""
+    """Return permission-scoped DeviceVulnerability queryset matching export filters & sort."""
     qs = (
         visible_findings(user)
         .select_related("advisory", "source")
         .defer("advisory__summary", "advisory__affected_ranges")
     )
-    if filters["object_kind"]:
-        qs = qs.filter(object_kind=filters["object_kind"])
     if filters["status"] and filters["status"] != "all":
         qs = qs.filter(status=filters["status"])
     if filters["severity"]:
@@ -144,14 +175,12 @@ def filtered_findings_queryset(user, filters):
             | Q(detected_version__icontains=q)
         )
     return qs.annotate(_sev_rank=_severity_order_expr()).order_by(
-        "_sev_rank", "-advisory__cvss_score", "device_name", "advisory__cve_id"
+        *findings_order_by(filters.get("sort", "severity"), filters.get("dir", "desc"))
     )
 
 
 def _export_filename(prefix, filters, ext):
     parts = [prefix]
-    if filters["object_kind"]:
-        parts.append(_safe_slug(filters["object_kind"]))
     if filters["vendor"]:
         parts.append(_safe_slug(filters["vendor"]))
     if filters["kev"]:
@@ -217,100 +246,6 @@ def _finding_dict(item):
     }
 
 
-def _build_asset_summary(qs):
-    """Aggregate per-asset counts and top 10 CVEs in a single lightweight values_list pass."""
-    assets = {}
-    totals = defaultdict(int)
-    top_limit = 10
-    rows_qs = qs.values_list(
-        "object_kind",
-        "netbox_object_id",
-        "device_name",
-        "site_name",
-        "role_name",
-        "vendor",
-        "model_name",
-        "detected_version",
-        "advisory__cve_id",
-        "advisory__severity",
-        "advisory__cvss_score",
-        "advisory__is_kev",
-    )
-    for (
-        object_kind,
-        obj_id,
-        device_name,
-        site_name,
-        role_name,
-        vendor,
-        model_name,
-        detected_version,
-        cve_id,
-        severity,
-        cvss_score,
-        is_kev,
-    ) in rows_qs.iterator(chunk_size=2000):
-        key = (object_kind, obj_id)
-        row = assets.get(key)
-        if row is None:
-            row = {
-                "device_name": device_name,
-                "kind_label": _KIND_LABELS.get(object_kind, object_kind),
-                "site_name": site_name,
-                "role_name": role_name,
-                "vendor": vendor,
-                "model_name": model_name,
-                "detected_version": detected_version,
-                "total": 0,
-                "critical": 0,
-                "high": 0,
-                "medium": 0,
-                "low": 0,
-                "kev": 0,
-                "top_cves": [],
-            }
-            assets[key] = row
-        row["total"] += 1
-        totals["total"] += 1
-        sev = (severity or "unknown").lower()
-        if sev in ("critical", "high", "medium", "low"):
-            row[sev] += 1
-            totals[sev] += 1
-        if is_kev:
-            row["kev"] += 1
-            totals["kev"] += 1
-        if len(row["top_cves"]) < top_limit:
-            cvss = float(cvss_score) if cvss_score is not None else -1.0
-            rank = (0 if is_kev else 1, _SEV_RANK.get(sev, 5), -cvss, cve_id)
-            row["top_cves"].append((rank, cve_id))
-
-    ordered = sorted(
-        assets.values(),
-        key=lambda r: (-r["kev"], -r["critical"], -r["high"], -r["total"], r["device_name"].lower()),
-    )
-    summary_rows = []
-    for r in ordered:
-        top = [cve for _, cve in sorted(r["top_cves"], key=lambda x: x[0])]
-        summary_rows.append((
-            r["device_name"],
-            r["kind_label"],
-            r["site_name"],
-            r["role_name"],
-            r["vendor"],
-            r["model_name"],
-            r["detected_version"],
-            r["total"],
-            r["critical"],
-            r["high"],
-            r["medium"],
-            r["low"],
-            r["kev"],
-            ", ".join(top),
-        ))
-    totals["assets"] = len(summary_rows)
-    return summary_rows, dict(totals)
-
-
 def _apply_download_headers(response, filename):
     response["Content-Disposition"] = f'attachment; filename="{filename}"'
     response["X-Content-Type-Options"] = "nosniff"
@@ -335,20 +270,6 @@ def stream_findings_csv(qs, filters):
 
     resp = StreamingHttpResponse(gen(), content_type="text/csv; charset=utf-8")
     return _apply_download_headers(resp, _export_filename("netbox-vulnerabilities", filters, "csv"))
-
-
-def stream_asset_summary_csv(qs, filters):
-    """Export per-asset vulnerability summary as UTF-8 BOM CSV."""
-    rows, _ = _build_asset_summary(qs)
-
-    def gen():
-        yield "\ufeff".encode("utf-8")
-        yield _csv_row_bytes(SUMMARY_HEADERS)
-        for row in rows:
-            yield _csv_row_bytes(row)
-
-    resp = StreamingHttpResponse(gen(), content_type="text/csv; charset=utf-8")
-    return _apply_download_headers(resp, _export_filename("netbox-vulnerability-summary", filters, "csv"))
 
 
 def stream_findings_json(qs, filters):
@@ -416,7 +337,6 @@ def build_xlsx_response(qs, filters):
     tmp_path = tmp.name
     tmp.close()
 
-    import os
     wb = Workbook(write_only=True)
     bold = Font(bold=True)
     header_fill = PatternFill(fill_type="solid", start_color="E2E8F0", end_color="E2E8F0")
@@ -432,7 +352,6 @@ def build_xlsx_response(qs, filters):
     assets = {}
     totals = defaultdict(int)
     top_limit = 10
-    finding_count = 0
 
     values_qs = qs.values_list(
         "object_kind",
@@ -483,7 +402,6 @@ def build_xlsx_response(qs, filters):
         last_seen_at,
         triage_note,
     ) in values_qs.iterator(chunk_size=2000):
-        finding_count += 1
         kind_label = _KIND_LABELS.get(object_kind, object_kind)
         cvss = float(cvss_score) if cvss_score is not None else ""
         ws_findings.append([

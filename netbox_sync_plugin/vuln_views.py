@@ -12,9 +12,12 @@ from django.views import View
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.generic import FormView, TemplateView
 
+from urllib.parse import urlencode
+
 from netbox_sync.collectors.windows import parse_winrm_cidrs
 from netbox_sync.report import sanitize_text
 from netbox_sync.vuln.feeds import DEFAULT_FEED_URLS
+from .vuln_export import findings_order_by, parse_sort_params
 from .configuration_views import SuperuserRequiredMixin
 from .constants import QUEUE_NAME
 from .vuln_access import can_view_findings, visible_findings
@@ -81,6 +84,7 @@ class VulnerabilitiesView(VulnerabilityViewerMixin, TemplateView):
         vendor = str(self.request.GET.get("vendor") or "").strip().lower()
         kev_only = str(self.request.GET.get("kev") or "").strip() == "1"
         query = str(self.request.GET.get("q") or "").strip()
+        sort_key, sort_dir = parse_sort_params(self.request.GET)
 
         request = self.request
         findings_qs = visible_findings(request.user).select_related("advisory", "source")
@@ -103,8 +107,44 @@ class VulnerabilitiesView(VulnerabilityViewerMixin, TemplateView):
                 | Q(detected_version__icontains=query)
             )
         ordered_qs = findings_qs.annotate(_sev_rank=_severity_order_expr()).order_by(
-            "_sev_rank", "-advisory__cvss_score", "device_name", "advisory__cve_id"
+            *findings_order_by(sort_key, sort_dir)
         )
+        base_params = {
+            "vtab": "findings",
+            "vendor": vendor,
+            "severity": sev,
+            "status": status,
+            "q": query,
+        }
+        if kev_only:
+            base_params["kev"] = "1"
+        sort_headers = []
+        for col_key, col_label in (
+            ("asset", "Asset"),
+            ("platform", "Platform / Version"),
+            ("cve", "CVE Advisory"),
+            ("severity", "Severity"),
+            ("confidence", "Confidence"),
+            ("status", "Status"),
+        ):
+            is_active = sort_key == col_key
+            if is_active:
+                next_dir = "asc" if sort_dir == "desc" else "desc"
+                aria_sort = "descending" if sort_dir == "desc" else "ascending"
+                indicator = "▼" if sort_dir == "desc" else "▲"
+            else:
+                next_dir = "desc" if col_key == "severity" else "asc"
+                aria_sort = "none"
+                indicator = "↕"
+            qp = dict(base_params, sort=col_key, dir=next_dir)
+            sort_headers.append({
+                "key": col_key,
+                "label": col_label,
+                "url": "?" + urlencode(qp),
+                "is_active": is_active,
+                "aria_sort": aria_sort,
+                "indicator": indicator,
+            })
         paginator = Paginator(ordered_qs, 50)
         page_obj = paginator.get_page(self.request.GET.get("page") or 1)
         findings = list(page_obj.object_list)
@@ -188,6 +228,9 @@ class VulnerabilitiesView(VulnerabilityViewerMixin, TemplateView):
             "filter_vendor": vendor,
             "filter_kev": kev_only,
             "filter_q": query,
+            "filter_sort": sort_key,
+            "filter_dir": sort_dir,
+            "sort_headers": sort_headers,
             "triage_statuses": VULN_FINDING_STATUS_CHOICES,
             "can_run_scan": can_run_scan,
             "can_triage": can_triage,
@@ -564,7 +607,7 @@ class VulnerabilityApiView(VulnerabilityViewerMixin, View):
 
 
 class VulnerabilityExportView(VulnerabilityViewerMixin, View):
-    """Stream filtered vulnerabilities as CSV, Asset Summary CSV, JSON, or 2-sheet XLSX."""
+    """Stream filtered vulnerabilities as CSV, 2-sheet XLSX, or JSON."""
 
     http_method_names = ["get", "head", "options"]
 
@@ -575,7 +618,6 @@ class VulnerabilityExportView(VulnerabilityViewerMixin, View):
             build_xlsx_response,
             filtered_findings_queryset,
             parse_export_filters,
-            stream_asset_summary_csv,
             stream_findings_csv,
             stream_findings_json,
         )
@@ -589,8 +631,6 @@ class VulnerabilityExportView(VulnerabilityViewerMixin, View):
         qs = filtered_findings_queryset(request.user, filters)
         if fmt == "csv":
             return stream_findings_csv(qs, filters)
-        if fmt == "summary_csv":
-            return stream_asset_summary_csv(qs, filters)
         if fmt == "json":
             return stream_findings_json(qs, filters)
         return build_xlsx_response(qs, filters)
