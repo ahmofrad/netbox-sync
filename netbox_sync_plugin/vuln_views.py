@@ -200,6 +200,7 @@ class VulnerabilitiesView(VulnerabilityViewerMixin, TemplateView):
             "feeds_url": _vuln_url("vulnerability_feeds") if is_superuser else "",
             "add_feed_url": _vuln_url("vulnerability_feed_add") if is_superuser else "",
             "vulnerabilities_url": _vuln_url("vulnerabilities"),
+            "export_url": _vuln_url("vulnerability_export"),
             "status_poll_url": _vuln_url("vulnerabilities_status"),
         })
         return context
@@ -560,3 +561,36 @@ class VulnerabilityApiView(VulnerabilityViewerMixin, View):
 
     def get(self, request):
         return JsonResponse(serialize_vulnerability_query(request))
+
+
+class VulnerabilityExportView(VulnerabilityViewerMixin, View):
+    """Stream filtered vulnerabilities as CSV, Asset Summary CSV, JSON, or 2-sheet XLSX."""
+
+    http_method_names = ["get", "head", "options"]
+
+    def get(self, request):
+        from django.http import HttpResponseBadRequest
+        from .vuln_export import (
+            EXPORT_FORMATS,
+            build_xlsx_response,
+            filtered_findings_queryset,
+            parse_export_filters,
+            stream_asset_summary_csv,
+            stream_findings_csv,
+            stream_findings_json,
+        )
+
+        fmt = str(request.GET.get("format") or "csv").strip().lower()
+        if fmt not in EXPORT_FORMATS:
+            return HttpResponseBadRequest(
+                f"Unsupported export format '{sanitize_text(fmt)}'. Expected one of: {', '.join(EXPORT_FORMATS)}."
+            )
+        filters = parse_export_filters(request.GET)
+        qs = filtered_findings_queryset(request.user, filters)
+        if fmt == "csv":
+            return stream_findings_csv(qs, filters)
+        if fmt == "summary_csv":
+            return stream_asset_summary_csv(qs, filters)
+        if fmt == "json":
+            return stream_findings_json(qs, filters)
+        return build_xlsx_response(qs, filters)

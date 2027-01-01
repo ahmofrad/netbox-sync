@@ -1848,3 +1848,124 @@ def test_winrm_scan_cidrs_gui_schedule_and_service_override(admin_client, django
     state.refresh_from_db()
     assert state.winrm_scan_cidrs == ""
     assert "Env fallback" in admin_client.get(url_main + "?vtab=feeds").content.decode("utf-8")
+
+
+def test_vulnerability_exports_csv_summary_json_xlsx_and_scoping(admin_client, django_user_model, content_type_table, monkeypatch):
+    import csv
+    import io
+    import json
+    from decimal import Decimal
+    from openpyxl import load_workbook
+    from netbox_sync_plugin.vuln_models import (
+        DeviceVulnerability,
+        VulnerabilityAdvisory,
+        VulnerabilitySource,
+    )
+
+    src = VulnerabilitySource.objects.create(name="export-src", provider="nvd_api", enabled=True)
+    adv_kev = VulnerabilityAdvisory.objects.create(
+        cve_id="CVE-2026-60001", severity="critical", cvss_score=Decimal("9.8"), is_kev=True,
+        remediation="=HYPERLINK('http://evil.invalid')",
+    )
+    adv_high = VulnerabilityAdvisory.objects.create(
+        cve_id="CVE-2026-60002", severity="high", cvss_score=Decimal("7.5"), is_kev=False,
+        remediation="Apply patch KB5000001",
+    )
+    DeviceVulnerability.objects.create(
+        advisory=adv_kev, source=src, object_kind="device", netbox_object_id=301,
+        device_name="Core-GW", site_name="HQ", role_name="Core", vendor="cisco", model_name="C9500",
+        detected_version="17.9.5", status="open", triage_note="+SUM(1,2)",
+    )
+    DeviceVulnerability.objects.create(
+        advisory=adv_high, source=src, object_kind="device", netbox_object_id=301,
+        device_name="Core-GW", site_name="HQ", role_name="Core", vendor="cisco", model_name="C9500",
+        detected_version="17.9.5", status="open",
+    )
+    DeviceVulnerability.objects.create(
+        advisory=adv_high, source=src, object_kind="vm", netbox_object_id=401,
+        device_name="Win-App-01", site_name="HQ", role_name="Server", vendor="microsoft",
+        model_name="Server 2022", detected_version="20348.5622", status="open",
+    )
+
+    url_main = _url("vulnerabilities")
+    url_export = _url("vulnerability_export")
+
+    # UI carries active filters into export controls
+    page_html = admin_client.get(url_main, {"vendor": "cisco", "kev": "1"}).content.decode("utf-8")
+    assert url_export in page_html
+    assert "Findings CSV" in page_html
+    assert "Asset Summary CSV" in page_html
+    assert "Excel (.xlsx)" in page_html
+    assert 'name="vendor" value="cisco"' in page_html
+    assert 'name="kev" value="1"' in page_html
+
+    # Invalid format returns 400
+    assert admin_client.get(url_export, {"format": "xml"}).status_code == 400
+
+    # Findings CSV with BOM + formula injection neutralization + filter carry-through
+    r_csv = admin_client.get(url_export, {"format": "csv", "object_kind": "device"})
+    assert r_csv.status_code == 200
+    assert r_csv["X-Content-Type-Options"] == "nosniff"
+    body = b"".join(r_csv.streaming_content).decode("utf-8")
+    assert body.startswith("\ufeff")
+    rows = list(csv.reader(io.StringIO(body.lstrip("\ufeff"))))
+    assert len(rows) == 3  # header + 2 device rows
+    assert rows[1][7] == "CVE-2026-60001"
+    assert rows[1][15].startswith("'=HYPERLINK")
+    assert rows[1][19] == "'+SUM(1,2)"
+
+    # Asset Summary CSV aggregates per asset
+    r_sum = admin_client.get(url_export, {"format": "summary_csv"})
+    assert r_sum.status_code == 200
+    srows = list(csv.reader(io.StringIO(b"".join(r_sum.streaming_content).decode("utf-8").lstrip("\ufeff"))))
+    assert len(srows) == 3  # header + Core-GW + Win-App-01
+    assert srows[1][0] == "Core-GW"
+    assert srows[1][7] == "2"   # total
+    assert srows[1][8] == "1"   # critical
+    assert srows[1][12] == "1"  # kev
+    assert "CVE-2026-60001" in srows[1][13]
+
+    # JSON export includes all matching rows with metadata
+    r_json = admin_client.get(url_export, {"format": "json", "kev": "1"})
+    assert r_json.status_code == 200
+    payload = json.loads(b"".join(r_json.streaming_content).decode("utf-8"))
+    assert payload["count"] == 1
+    assert payload["results"][0]["cve_id"] == "CVE-2026-60001"
+    assert payload["results"][0]["is_kev"] is True
+
+    # XLSX workbook has 2 sheets (Summary + Findings) and safe literal strings
+    r_xlsx = admin_client.get(url_export, {"format": "xlsx"})
+    assert r_xlsx.status_code == 200
+    assert "spreadsheetml.sheet" in r_xlsx["Content-Type"]
+    wb = load_workbook(io.BytesIO(b"".join(r_xlsx.streaming_content)), read_only=True)
+    assert wb.sheetnames == ["Summary", "Findings"]
+    f_rows = list(wb["Findings"].iter_rows(values_only=True))
+    assert len(f_rows) == 4  # header + 3 findings
+    assert f_rows[1][7] == "CVE-2026-60001"
+    assert f_rows[1][15].startswith("'=HYPERLINK")
+    s_rows = list(wb["Summary"].iter_rows(values_only=True))
+    assert s_rows[0][0] == "NetBox Vulnerability Report"
+    assert any(r[0] == "Core-GW" and r[7] == 2 for r in s_rows if r)
+    wb.close()
+
+    # Non-superuser only exports visible assets; user without view perm gets 403
+    unauth = django_user_model.objects.create_user(username="exp-none", password="pw")
+    c_none = Client()
+    c_none.force_login(unauth)
+    assert c_none.get(url_export, {"format": "csv"}).status_code == 403
+
+    devvuln_ct, _ = ContentType.objects.get_or_create(app_label="netbox_sync_plugin", model="devicevulnerability")
+    perm_view_vuln, _ = Permission.objects.get_or_create(
+        codename="view_devicevulnerability", content_type=devvuln_ct, defaults={"name": "Can view device vulnerability"}
+    )
+    viewer = django_user_model.objects.create_user(username="exp-ro", password="pw")
+    viewer.user_permissions.add(perm_view_vuln)
+    monkeypatch.setattr(
+        "netbox_sync_plugin.vuln_access.visible_asset_ids",
+        lambda user, kind: [301] if kind == "device" else [],
+    )
+    c_ro = Client()
+    c_ro.force_login(viewer)
+    ro_payload = json.loads(b"".join(c_ro.get(url_export, {"format": "json"}).streaming_content).decode("utf-8"))
+    assert ro_payload["count"] == 2
+    assert all(item["object_kind"] == "device" for item in ro_payload["results"])

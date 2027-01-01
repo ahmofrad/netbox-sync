@@ -37,6 +37,7 @@ urlpatterns = [
     path("tests/status/", tests_views.ConnectionTestStatusView.as_view(), name="connection_tests_status"),
     path("vulnerabilities/", vuln_views.VulnerabilitiesView.as_view(), name="vulnerabilities"),
     path("vulnerabilities/status/", vuln_views.VulnerabilitiesStatusView.as_view(), name="vulnerabilities_status"),
+    path("vulnerabilities/export/", vuln_views.VulnerabilityExportView.as_view(), name="vulnerability_export"),
     path("vulnerabilities/api/", vuln_views.VulnerabilityApiView.as_view(), name="vulnerabilities_api"),
     path("vulnerabilities/scan/", vuln_views.RunVulnerabilityScanView.as_view(), name="vulnerability_scan"),
     path("vulnerabilities/scans/<int:scan_id>/cancel/", vuln_views.CancelVulnerabilityScanView.as_view(), name="vulnerability_scan_cancel"),
