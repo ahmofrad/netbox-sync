@@ -17,7 +17,7 @@ from urllib.parse import urlencode
 from netbox_sync.collectors.windows import parse_winrm_cidrs
 from netbox_sync.report import sanitize_text
 from netbox_sync.vuln.feeds import DEFAULT_FEED_URLS
-from .vuln_export import findings_order_by, parse_sort_params
+from .vuln_export import _severity_order_expr, findings_order_by, parse_sort_params
 from .configuration_views import SuperuserRequiredMixin
 from .constants import QUEUE_NAME
 from .vuln_access import can_view_findings, visible_findings
@@ -37,18 +37,6 @@ def _vuln_url(name="vulnerabilities", *args):
         return reverse("plugins:netbox_sync_plugin:" + name, args=args or None)
     except NoReverseMatch:
         return reverse(name, args=args or None)
-
-
-def _severity_order_expr():
-    return Case(
-        When(advisory__is_kev=True, then=Value(0)),
-        When(advisory__severity="critical", then=Value(1)),
-        When(advisory__severity="high", then=Value(2)),
-        When(advisory__severity="medium", then=Value(3)),
-        When(advisory__severity="low", then=Value(4)),
-        default=Value(5),
-        output_field=IntegerField(),
-    )
 
 
 def _safe_redirect_target(request, fallback):
@@ -557,7 +545,7 @@ def serialize_vulnerability_query(request):
 
     items = list(
         qs.annotate(_sev_rank=_severity_order_expr())
-        .order_by("_sev_rank", "-advisory__cvss_score", "device_name", "advisory__cve_id")[:limit]
+        .order_by(*findings_order_by("severity", "desc"))[:limit]
     )
     open_qs = visible_findings(request.user).filter(status="open")
     return {

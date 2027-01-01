@@ -1982,3 +1982,38 @@ def test_vulnerability_exports_and_clickable_column_sorting(admin_client, django
     ro_payload = json.loads(b"".join(c_ro.get(url_export, {"format": "json"}).streaming_content).decode("utf-8"))
     assert ro_payload["count"] == 2
     assert all(item["object_kind"] == "device" for item in ro_payload["results"])
+
+
+def test_severity_sort_keeps_critical_above_high_kev(admin_client):
+    from decimal import Decimal
+    from netbox_sync_plugin.vuln_models import (
+        DeviceVulnerability,
+        VulnerabilityAdvisory,
+        VulnerabilitySource,
+    )
+
+    src = VulnerabilitySource.objects.create(name="sev-src", provider="nvd_api", enabled=True)
+    adv_high_kev = VulnerabilityAdvisory.objects.create(
+        cve_id="CVE-2026-70001", severity="high", cvss_score=Decimal("8.8"), is_kev=True,
+    )
+    adv_crit = VulnerabilityAdvisory.objects.create(
+        cve_id="CVE-2026-70002", severity="critical", cvss_score=Decimal("9.8"), is_kev=False,
+    )
+    adv_high = VulnerabilityAdvisory.objects.create(
+        cve_id="CVE-2026-70003", severity="high", cvss_score=Decimal("7.5"), is_kev=False,
+    )
+    adv_low = VulnerabilityAdvisory.objects.create(
+        cve_id="CVE-2026-70004", severity="low", cvss_score=Decimal("3.1"), is_kev=False,
+    )
+    for idx, adv in enumerate((adv_high_kev, adv_crit, adv_high, adv_low), start=1):
+        DeviceVulnerability.objects.create(
+            advisory=adv, source=src, object_kind="device", netbox_object_id=500 + idx,
+            device_name=f"SW-{idx}", vendor="cisco", model_name="C9200", detected_version="17.9.5", status="open",
+        )
+
+    url_main = _url("vulnerabilities")
+    html_desc = admin_client.get(url_main, {"sort": "severity", "dir": "desc"}).content.decode("utf-8")
+    assert html_desc.index("CVE-2026-70002") < html_desc.index("CVE-2026-70001") < html_desc.index("CVE-2026-70003") < html_desc.index("CVE-2026-70004")
+
+    html_asc = admin_client.get(url_main, {"sort": "severity", "dir": "asc"}).content.decode("utf-8")
+    assert html_asc.index("CVE-2026-70004") < html_asc.index("CVE-2026-70003") < html_asc.index("CVE-2026-70001") < html_asc.index("CVE-2026-70002")

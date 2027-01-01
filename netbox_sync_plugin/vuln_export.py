@@ -7,7 +7,7 @@ import os
 import re
 import tempfile
 
-from django.db.models import Case, IntegerField, Q, Value, When
+from django.db.models import Case, F, IntegerField, Q, Value, When
 from django.http import HttpResponse, StreamingHttpResponse
 from django.utils import timezone
 
@@ -107,10 +107,22 @@ def findings_order_by(sort_key="severity", direction="desc"):
         return ("-match_confidence", "_sev_rank", "device_name") if desc else ("match_confidence", "_sev_rank", "device_name")
     if sort_key == "status":
         return ("-status", "_sev_rank", "device_name") if desc else ("status", "_sev_rank", "device_name")
-    # Default: severity (desc = KEV & highest CVSS first; asc = lowest risk first)
+    # Default: severity (desc = Critical -> High -> Medium -> Low; KEV breaks ties within each tier)
     if desc:
-        return ("_sev_rank", "-advisory__cvss_score", "device_name", "advisory__cve_id")
-    return ("-_sev_rank", "advisory__cvss_score", "device_name", "advisory__cve_id")
+        return (
+            "_sev_rank",
+            "-advisory__is_kev",
+            F("advisory__cvss_score").desc(nulls_last=True),
+            "device_name",
+            "advisory__cve_id",
+        )
+    return (
+        "-_sev_rank",
+        "advisory__is_kev",
+        F("advisory__cvss_score").asc(nulls_last=True),
+        "device_name",
+        "advisory__cve_id",
+    )
 
 
 def parse_export_filters(params):
@@ -138,7 +150,6 @@ def parse_export_filters(params):
 
 def _severity_order_expr():
     return Case(
-        When(advisory__is_kev=True, then=Value(0)),
         When(advisory__severity="critical", then=Value(1)),
         When(advisory__severity="high", then=Value(2)),
         When(advisory__severity="medium", then=Value(3)),
