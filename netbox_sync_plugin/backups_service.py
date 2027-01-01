@@ -24,6 +24,11 @@ _MODEL_LABELS = {
     "RuckusZD": "Ruckus ZoneDirector",
     "UniFiOS": "UniFi OS Console",
     "HpeMsa": "HPE MSA Storage",
+    "CiscoFmc": "Cisco FMC / FTD",
+    "HpeIlo": "HPE iLO (Redfish)",
+    "HikvisionNvr": "Hikvision NVR",
+    "UniviewNvr": "Uniview NVR",
+    "DahuaNvr": "Dahua NVR",
 }
 
 
