@@ -23,6 +23,7 @@ _MODEL_LABELS = {
     "FabricOS": "Brocade Fabric OS",
     "RuckusZD": "Ruckus ZoneDirector",
     "UniFiOS": "UniFi OS Console",
+    "HpeMsa": "HPE MSA Storage",
 }
 
 
