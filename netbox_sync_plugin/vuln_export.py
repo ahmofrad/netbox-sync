@@ -112,9 +112,16 @@ def _severity_order_expr():
     )
 
 
+_KIND_LABELS = {"device": "Device", "vm": "Virtual machine"}
+
+
 def filtered_findings_queryset(user, filters):
     """Return permission-scoped DeviceVulnerability queryset matching export filters."""
-    qs = visible_findings(user).select_related("advisory", "source")
+    qs = (
+        visible_findings(user)
+        .select_related("advisory", "source")
+        .defer("advisory__summary", "advisory__affected_ranges")
+    )
     if filters["object_kind"]:
         qs = qs.filter(object_kind=filters["object_kind"])
     if filters["status"] and filters["status"] != "all":
@@ -211,23 +218,49 @@ def _finding_dict(item):
 
 
 def _build_asset_summary(qs):
-    """Aggregate per-asset counts and top 10 CVEs in a single streaming pass."""
+    """Aggregate per-asset counts and top 10 CVEs in a single lightweight values_list pass."""
     assets = {}
     totals = defaultdict(int)
     top_limit = 10
-    for item in qs.iterator(chunk_size=1000):
-        adv = item.advisory
-        key = (item.object_kind, item.netbox_object_id)
+    rows_qs = qs.values_list(
+        "object_kind",
+        "netbox_object_id",
+        "device_name",
+        "site_name",
+        "role_name",
+        "vendor",
+        "model_name",
+        "detected_version",
+        "advisory__cve_id",
+        "advisory__severity",
+        "advisory__cvss_score",
+        "advisory__is_kev",
+    )
+    for (
+        object_kind,
+        obj_id,
+        device_name,
+        site_name,
+        role_name,
+        vendor,
+        model_name,
+        detected_version,
+        cve_id,
+        severity,
+        cvss_score,
+        is_kev,
+    ) in rows_qs.iterator(chunk_size=2000):
+        key = (object_kind, obj_id)
         row = assets.get(key)
         if row is None:
             row = {
-                "device_name": item.device_name,
-                "kind_label": item.get_object_kind_display(),
-                "site_name": item.site_name,
-                "role_name": item.role_name,
-                "vendor": item.vendor,
-                "model_name": item.model_name,
-                "detected_version": item.detected_version,
+                "device_name": device_name,
+                "kind_label": _KIND_LABELS.get(object_kind, object_kind),
+                "site_name": site_name,
+                "role_name": role_name,
+                "vendor": vendor,
+                "model_name": model_name,
+                "detected_version": detected_version,
                 "total": 0,
                 "critical": 0,
                 "high": 0,
@@ -239,17 +272,17 @@ def _build_asset_summary(qs):
             assets[key] = row
         row["total"] += 1
         totals["total"] += 1
-        sev = (adv.severity or "unknown").lower()
+        sev = (severity or "unknown").lower()
         if sev in ("critical", "high", "medium", "low"):
             row[sev] += 1
             totals[sev] += 1
-        if adv.is_kev:
+        if is_kev:
             row["kev"] += 1
             totals["kev"] += 1
         if len(row["top_cves"]) < top_limit:
-            cvss = float(adv.cvss_score) if adv.cvss_score is not None else -1.0
-            rank = (0 if adv.is_kev else 1, _SEV_RANK.get(sev, 5), -cvss, adv.cve_id)
-            row["top_cves"].append((rank, adv.cve_id))
+            cvss = float(cvss_score) if cvss_score is not None else -1.0
+            rank = (0 if is_kev else 1, _SEV_RANK.get(sev, 5), -cvss, cve_id)
+            row["top_cves"].append((rank, cve_id))
 
     ordered = sorted(
         assets.values(),
@@ -401,23 +434,95 @@ def build_xlsx_response(qs, filters):
     top_limit = 10
     finding_count = 0
 
-    for item in qs.iterator(chunk_size=1000):
-        finding_count += 1
-        row_vals = _finding_tuple(item)
-        ws_findings.append([safe_csv_value(v) for v in row_vals])
+    values_qs = qs.values_list(
+        "object_kind",
+        "netbox_object_id",
+        "device_name",
+        "site_name",
+        "role_name",
+        "vendor",
+        "model_name",
+        "detected_version",
+        "advisory__cve_id",
+        "advisory__severity",
+        "advisory__cvss_score",
+        "advisory__is_kev",
+        "advisory__kev_due_date",
+        "match_confidence",
+        "status",
+        "source__name",
+        "advisory__source_provider",
+        "advisory__remediation",
+        "advisory__reference_url",
+        "first_seen_at",
+        "last_seen_at",
+        "triage_note",
+    )
 
-        adv = item.advisory
-        key = (item.object_kind, item.netbox_object_id)
+    for (
+        object_kind,
+        obj_id,
+        device_name,
+        site_name,
+        role_name,
+        vendor,
+        model_name,
+        detected_version,
+        cve_id,
+        severity,
+        cvss_score,
+        is_kev,
+        kev_due_date,
+        match_confidence,
+        status,
+        source_name,
+        source_provider,
+        remediation,
+        reference_url,
+        first_seen_at,
+        last_seen_at,
+        triage_note,
+    ) in values_qs.iterator(chunk_size=2000):
+        finding_count += 1
+        kind_label = _KIND_LABELS.get(object_kind, object_kind)
+        cvss = float(cvss_score) if cvss_score is not None else ""
+        ws_findings.append([
+            safe_csv_value(v)
+            for v in (
+                device_name,
+                kind_label,
+                site_name,
+                role_name,
+                vendor,
+                model_name,
+                detected_version,
+                cve_id,
+                severity,
+                cvss,
+                "Yes" if is_kev else "No",
+                kev_due_date.isoformat() if kev_due_date else "",
+                match_confidence,
+                status,
+                source_name or source_provider or "",
+                remediation,
+                reference_url,
+                first_seen_at.isoformat() if first_seen_at else "",
+                last_seen_at.isoformat() if last_seen_at else "",
+                triage_note,
+            )
+        ])
+
+        key = (object_kind, obj_id)
         arow = assets.get(key)
         if arow is None:
             arow = {
-                "device_name": item.device_name,
-                "kind_label": item.get_object_kind_display(),
-                "site_name": item.site_name,
-                "role_name": item.role_name,
-                "vendor": item.vendor,
-                "model_name": item.model_name,
-                "detected_version": item.detected_version,
+                "device_name": device_name,
+                "kind_label": kind_label,
+                "site_name": site_name,
+                "role_name": role_name,
+                "vendor": vendor,
+                "model_name": model_name,
+                "detected_version": detected_version,
                 "total": 0,
                 "critical": 0,
                 "high": 0,
@@ -429,17 +534,17 @@ def build_xlsx_response(qs, filters):
             assets[key] = arow
         arow["total"] += 1
         totals["total"] += 1
-        sev = (adv.severity or "unknown").lower()
+        sev = (severity or "unknown").lower()
         if sev in ("critical", "high", "medium", "low"):
             arow[sev] += 1
             totals[sev] += 1
-        if adv.is_kev:
+        if is_kev:
             arow["kev"] += 1
             totals["kev"] += 1
         if len(arow["top_cves"]) < top_limit:
-            cvss = float(adv.cvss_score) if adv.cvss_score is not None else -1.0
-            rank = (0 if adv.is_kev else 1, _SEV_RANK.get(sev, 5), -cvss, adv.cve_id)
-            arow["top_cves"].append((rank, adv.cve_id))
+            cvss_num = float(cvss_score) if cvss_score is not None else -1.0
+            rank = (0 if is_kev else 1, _SEV_RANK.get(sev, 5), -cvss_num, cve_id)
+            arow["top_cves"].append((rank, cve_id))
 
     active_filters = ", ".join(
         f"{k}={v}" for k, v in filters.items() if v not in ("", False)
